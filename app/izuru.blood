@@ -150,18 +150,19 @@ fn initial_state() -> State needs { std.sys.Env, std.sys.Fs } {
         completed_run: 0,
         status: if cfg.api_key.is_empty() { "Set your Kan API key to begin." } else { "Config loaded. Load boards when ready." },
         base_text: cfg.base_url.clone(),
-        key_text: cfg.api_key.clone(),
+        key_text: "",
         stats_text: "",
     }
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {})
-    v.col("root", ui.Box { gap: 10.0, pad: ui.Insets { top: 12.0, bottom: 12.0, left: 16.0, right: 16.0 } }) { mut v =>
+    v.col("root", ui.Box { gap: 10.0, pad: ui.Insets { top: 28.0, bottom: 12.0, left: 16.0, right: 16.0 } }) { mut v =>
         v.text("title", "🍅 izuru", st)
         match s.screen {
             SCR_CONFIG => {
                 v.text("cfg-help", "Kan base URL + API key (file ~/.config/izuru/config.txt, mode 0600; env KAN_API_TOKEN wins when set).", st)
+                v.text("cfg-keystate", if s.cfg.api_key.is_empty() { "API key: not set" } else { "API key: configured (hidden — type to replace, blank keeps it)" }, st)
                 v.field("base", "Base URL", s.base_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.BaseEdited(t) })
                 v.field("key", "API key", s.key_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.KeyEdited(t) })
                 v.row("cfg-btns", ui.Box { gap: 8.0 }) { mut v =>
@@ -226,6 +227,13 @@ pub struct AggRow {
     week: i64
 }
 
+fn notify_done(title: str, body: str) -> bool needs { ui.desktop.Host } {
+    try {
+        ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: body.clone() })?
+        true
+    } catch { _ => false }
+}
+
 fn log_pomodoro(card_id: str, eighths: u64, synced: bool) -> bool needs { sql.Db, std.sys.Clock } {
     let flag: i64 = if synced { 1 } else { 0 }
     try {
@@ -249,7 +257,7 @@ fn stats_query() -> str needs { sql.Db, std.sys.Clock } {
 pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let dir = "$home/.config/izuru"
-    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }), sql.sqlite.Open("$dir/izuru.db", .{}) } {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }), sql.sqlite.Open("$dir/izuru.db", .{}) } {
         let _made = std.sys.Fs.make_dir_all(dir) ?? ()
         let _schema = sql.exec_script("CREATE TABLE IF NOT EXISTS pomodoros(id INTEGER PRIMARY KEY, card_id TEXT NOT NULL, credited_eighths INTEGER NOT NULL, finished_at_secs INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0)") ?? ()
         ui.app.run("izuru", 520.0, 600.0, initial_state(), draw, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
@@ -258,14 +266,17 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                 Msg.KeyEdited(t) => { s.key_text = t }
                 Msg.SaveConfig => {
                     s.cfg.base_url = s.base_text.clone()
-                    s.cfg.api_key = s.key_text.clone()
+                    if !s.key_text.trim().is_empty() {
+                        s.cfg.api_key = s.key_text.trim().clone()
+                    }
                     save_config_file(s.cfg.clone())
+                    s.key_text = ""
                     s.status = "Config saved."
                 }
                 Msg.ReloadConfig => {
                     s.cfg = load_config()
                     s.base_text = s.cfg.base_url.clone()
-                    s.key_text = s.cfg.api_key.clone()
+                    s.key_text = ""
                     s.status = "Config reloaded from file."
                 }
                 Msg.LoadBoards => {
@@ -372,10 +383,12 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                             s.mode = if s.completed_run % 4 == 0 { MODE_LONG } else { MODE_SHORT }
                             s.session = fresh_session(s)
                             s.status = if synced { "🍅 Pomodoro logged to Kan. Break — press Start." } else { "Pomodoro done; Kan write-back FAILED (logged locally unsynced)." }
+                            if !notify_done("🍅 Pomodoro complete", s.sel_card_title.clone()) { s.status = "${s.status} (notification failed)" }
                         } else {
                             s.mode = MODE_WORK
                             s.session = app.timer.new(s.cfg.work_secs)
                             s.status = "Break over — press Start for the next pomodoro."
+                            if !notify_done("izuru", "Break over — ready for the next pomodoro.") { s.status = "${s.status} (notification failed)" }
                         }
                     }
                 }
