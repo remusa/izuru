@@ -37,17 +37,17 @@ Hooks are lefthook with the shared `rms/estate-guards` remote config
 mise install                       # Blood 0.0.28 (pinned in mise.toml)
 cd app
 blood test                         # unit tests (counter/timer/Kan stub)
-blood build --release app.todoro.main -o todoro
-KAN_API_TOKEN=kan_… ./todoro       # or set it in ~/.config/izuru/config.txt
+blood build --release app.izuru.main -o izuru
+KAN_API_TOKEN=kan_… ./izuru       # or set it in ~/.config/izuru/config.txt
 ```
 
 Config: `~/.config/izuru/config.txt` (`base_url`, `api_key`,
 `work_secs`, `short_break_secs`, `long_break_secs`); created 0600.
 `KAN_API_TOKEN` / `KAN_BASE_URL` env vars override the file when set.
-Pomodoro log: `~/.config/izuru/todoro.db` (SQLite).
+Pomodoro log: `~/.config/izuru/izuru.db` (SQLite).
 
 Layout: `app/kan.blood` (Kan client), `app/counter.blood` (title-counter
-logic), `app/timer.blood` (session logic), `app/todoro.blood` (the UI app),
+logic), `app/timer.blood` (session logic), `app/izuru.blood` (the UI app),
 `app/probes/p1..p7.blood` (viability probes).
 Findings: [`SPIKE_REPORT.md`](SPIKE_REPORT.md) (verdict: GO-WITH-CHANGES
 for Tier-1 macOS personal use).

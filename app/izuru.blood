@@ -1,4 +1,4 @@
-// todoro — Pomodoro timer backed by Kan (see docs/plans/todoro-bloodlang-spike.md
+// izuru — Pomodoro timer backed by Kan (see docs/plans/todoro-bloodlang-spike.md
 // in the homelab repo). Vertical slice: config -> pick board/list/card ->
 // run pomodoros (work/short/long) -> on completion, Kan title counter +
 // comment write-back and a local SQLite pomodoro log -> stats view.
@@ -11,7 +11,7 @@
 //  - Offline queue: NOT implemented (brief SHOULD). A failed write-back is
 //    recorded locally with synced=0 and surfaced in the status line; retry
 //    sync is post-spike work.
-namespace app.todoro
+namespace app.izuru
 
 pub const SCR_CONFIG: u64 = 0
 pub const SCR_BOARDS: u64 = 1
@@ -158,7 +158,7 @@ fn initial_state() -> State needs { std.sys.Env, std.sys.Fs } {
 fn draw(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {})
     v.col("root", ui.Box { gap: 10.0, pad: ui.Insets { top: 12.0, bottom: 12.0, left: 16.0, right: 16.0 } }) { mut v =>
-        v.text("title", "🍅 todoro", st)
+        v.text("title", "🍅 izuru", st)
         match s.screen {
             SCR_CONFIG => {
                 v.text("cfg-help", "Kan base URL + API key (file ~/.config/izuru/config.txt, mode 0600; env KAN_API_TOKEN wins when set).", st)
@@ -249,10 +249,10 @@ fn stats_query() -> str needs { sql.Db, std.sys.Clock } {
 pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let dir = "$home/.config/izuru"
-    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }), sql.sqlite.Open("$dir/todoro.db", .{}) } {
+    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }), sql.sqlite.Open("$dir/izuru.db", .{}) } {
         let _made = std.sys.Fs.make_dir_all(dir) ?? ()
         let _schema = sql.exec_script("CREATE TABLE IF NOT EXISTS pomodoros(id INTEGER PRIMARY KEY, card_id TEXT NOT NULL, credited_eighths INTEGER NOT NULL, finished_at_secs INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0)") ?? ()
-        ui.app.run("todoro", 520.0, 600.0, initial_state(), draw, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
+        ui.app.run("izuru", 520.0, 600.0, initial_state(), draw, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
             match move msg {
                 Msg.BaseEdited(t) => { s.base_text = t }
                 Msg.KeyEdited(t) => { s.key_text = t }
@@ -323,7 +323,7 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                     let credit = app.timer.credit_eighths(s.session, now)
                     if s.mode == MODE_WORK && credit > 0 {
                         let mins = app.timer.focused_ms(s.session, now) / 60000
-                        let comment = "🍅 Pomodoro voided after ${mins}m — credit +${app.counter.format_amount(credit)} <!-- todoro:${s.sel_card_id}:${now} -->"
+                        let comment = "🍅 Pomodoro voided after ${mins}m — credit +${app.counter.format_amount(credit)} <!-- izuru:${s.sel_card_id}:${now} -->"
                         let written = try { app.kan.write_back(s.cfg.clone(), s.sel_card_id.clone(), credit, comment)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => "" }
                         let synced = !written.is_empty()
                         if synced { s.sel_card_title = written }
@@ -363,7 +363,7 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                     let now = now_ms()
                     if app.timer.is_complete(s.session, now) {
                         if s.mode == MODE_WORK {
-                            let comment = "🍅 Pomodoro complete — ${s.cfg.work_secs / 60}m · ${stamp_text()} (work) <!-- todoro:${s.sel_card_id}:${now} -->"
+                            let comment = "🍅 Pomodoro complete — ${s.cfg.work_secs / 60}m · ${stamp_text()} (work) <!-- izuru:${s.sel_card_id}:${now} -->"
                             let written = try { app.kan.write_back(s.cfg.clone(), s.sel_card_id.clone(), 8, comment)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => "" }
                             let synced = !written.is_empty()
                             if synced { s.sel_card_title = written }
