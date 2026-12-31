@@ -1,13 +1,37 @@
 # Lefthook configuration
 # https://github.com/evilmartians/lefthook
 #
-# Shared estate guards (no commits on master, no direct master pushes,
-# no merge commits, conventional-commit subject gate) come from
-# rms/estate-guards, pinned to an immutable tag — bump `ref:` deliberately.
-# Same setup as the other personal repos; see that repo's guards.yml for
-# why the layouts (`script:` form, `use_stdin`) are load-bearing.
+# Estate guards vendored from rms/estate-guards v1 (2026-12-31): the
+# forgejo originals went private, and this repo has a public GitHub mirror
+# whose clones cannot fetch the remote. Scripts live in .lefthook/<hook>/
+# (lefthook's `script:` layout); update by re-copying from estate-guards
+# and bumping the version note below. Jobs mirror guards.yml v1 exactly:
+# no commits on master, no direct master pushes, no merge commits,
+# conventional-commit subject gate.
 
-remotes:
-  - git_url: https://git.example.com/rms/estate-guards.git
-    ref: v1
-    configs: ["guards.yml"]
+pre-push:
+  jobs:
+    - id: no-merge-to-master
+      name: master stays linear
+      script: check-push-linear.sh
+      runner: bash
+      use_stdin: true
+    - id: no-direct-master-push
+      name: master is PR-only
+      script: check-no-direct-master-push.sh
+      runner: bash
+      use_stdin: true
+
+pre-commit:
+  jobs:
+    - id: no-commit-on-master
+      name: no commits on master
+      script: check-no-commit-on-master.sh
+      runner: bash
+
+commit-msg:
+  jobs:
+    - id: conventional-commit
+      name: conventional commit subject
+      script: commit-msg
+      runner: bash

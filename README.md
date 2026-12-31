@@ -28,8 +28,9 @@ backward-compatibility guarantee before 1.0; bump the pin deliberately
 (`mise use github:anomalyco/blood@<version>`) and re-run
 `blood rewrite --to <version>` (preview) on projects when migrating.
 
-Hooks are lefthook with the shared `rms/estate-guards` remote config
-(same setup as the other personal repos): `lefthook install` after clone.
+Hooks are lefthook with the estate guards vendored from `rms/estate-guards`
+v1 under `.lefthook/` (the forgejo originals are private; this repo's
+GitHub mirror must be self-contained): `lefthook install` after clone.
 
 ## Run the slice
 
