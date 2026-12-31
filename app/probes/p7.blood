@@ -1,0 +1,30 @@
+// P7 probe: timer correctness substrate.
+// Cannot suspend vulcan (always-on host; `pmset sleepnow` from an agent
+// session would disrupt the operator), so per the brief's fallback path:
+// verify Blood's monotonic clock API (std.time.Instant / Timer / perf.now_ns)
+// measures elapsed time accurately across many small sleeps, and record what
+// the slice must do about suspend (deadline-based, not tick-counting).
+namespace app.probes.p7
+
+pub fn main() -> u8 fails { std.sys.IoError, std.tasks.Cancelled } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let timer = std.time.Timer.start()
+        let perf_start = std.perf.now_ns()
+        let chunks: u64 = 0
+        loop {
+            std.tasks.sleep(std.time.millis(100))?
+            chunks = chunks + 1
+            if chunks >= 20 { break }
+        }
+        let elapsed_ms = timer.elapsed_ms()
+        let perf_ms = (std.perf.now_ns() - perf_start) / 1000000
+        std.sys.Stdio.write_out("target_ms=2000 timer_ms=$elapsed_ms perf_ms=$perf_ms chunks=$chunks\n")?
+        let drift_ok = elapsed_ms >= 1900 && elapsed_ms <= 2300 && perf_ms >= 1900 && perf_ms <= 2300
+        if drift_ok {
+            std.sys.Stdio.write_out("P7 PASS\n")?
+            return 0
+        }
+        std.sys.Stdio.eprintln("P7 FAIL: monotonic clocks drifted beyond ±10%")
+        return 1
+    }
+}
