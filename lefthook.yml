@@ -1,13 +1,13 @@
 # Lefthook configuration
 # https://github.com/evilmartians/lefthook
 #
-# Estate guards vendored from rms/estate-guards v1 (2026-12-31): the
-# forgejo originals went private, and this repo has a public GitHub mirror
-# whose clones cannot fetch the remote. Scripts live in .lefthook/<hook>/
-# (lefthook's `script:` layout); update by re-copying from estate-guards
-# and bumping the version note below. Jobs mirror guards.yml v1 exactly:
-# no commits on master, no direct master pushes, no merge commits,
-# conventional-commit subject gate.
+# Guards vendored from rms/estate-guards v1 (2026-12-31), RELAXED for izuru's
+# solo direct-to-master flow (forgejo canonical + GitHub release mirror):
+# only the no-merge-commits (linear master) and conventional-commit subject
+# jobs are wired. The v1 master-gating jobs (no commits on master, no direct
+# master pushes) were dropped deliberately — they exist to force PRs in
+# shared multi-session checkouts, and here they only fight the mirror sync
+# pushes. Scripts live in .lefthook/<hook>/ (lefthook's `script:` layout).
 
 pre-push:
   jobs:
@@ -16,18 +16,6 @@ pre-push:
       script: check-push-linear.sh
       runner: bash
       use_stdin: true
-    - id: no-direct-master-push
-      name: master is PR-only
-      script: check-no-direct-master-push.sh
-      runner: bash
-      use_stdin: true
-
-pre-commit:
-  jobs:
-    - id: no-commit-on-master
-      name: no commits on master
-      script: check-no-commit-on-master.sh
-      runner: bash
 
 commit-msg:
   jobs:
