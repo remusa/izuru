@@ -1,0 +1,388 @@
+// todoro — Pomodoro timer backed by Kan (see docs/plans/todoro-bloodlang-spike.md
+// in the homelab repo). Vertical slice: config -> pick board/list/card ->
+// run pomodoros (work/short/long) -> on completion, Kan title counter +
+// comment write-back and a local SQLite pomodoro log -> stats view.
+//
+// Known slice limitations (deliberate, spike-scoped):
+//  - Kan fetches/writes run synchronously in the UI message handler
+//    (~200-400 ms on the LAN). P5 proved the fork-based pattern; wiring it
+//    through ui.Cmds is post-spike work.
+//  - Stats windows are rolling 24 h / 7 d by unix seconds, not calendar days.
+//  - Offline queue: NOT implemented (brief SHOULD). A failed write-back is
+//    recorded locally with synced=0 and surfaced in the status line; retry
+//    sync is post-spike work.
+namespace app.todoro
+
+pub const SCR_CONFIG: u64 = 0
+pub const SCR_BOARDS: u64 = 1
+pub const SCR_LISTS: u64 = 2
+pub const SCR_CARDS: u64 = 3
+pub const SCR_TIMER: u64 = 4
+pub const SCR_STATS: u64 = 5
+
+pub const MODE_WORK: u64 = 0
+pub const MODE_SHORT: u64 = 1
+pub const MODE_LONG: u64 = 2
+
+@derive(Eq)
+pub enum Msg {
+    BaseEdited(str)
+    KeyEdited(str)
+    SaveConfig
+    ReloadConfig
+    LoadBoards
+    PickBoard(u64)
+    PickList(u64)
+    PickCard(u64)
+    StartTimer
+    PauseTimer
+    ResumeTimer
+    VoidTimer
+    MarkDone
+    OpenStats
+    Back
+    Tick
+}
+
+pub struct State {
+    cfg: app.kan.Config
+    screen: u64
+    ws_id: str
+    boards: Vec<app.kan.BoardRef>
+    lists: Vec<app.kan.KanList>
+    sel_board_name: str
+    sel_list_ix: u64
+    sel_card_id: str
+    sel_card_title: str
+    session: app.timer.Session
+    mode: u64
+    completed_run: u64
+    status: str
+    base_text: str
+    key_text: str
+    stats_text: str
+}
+
+pub fn now_ms() -> u64 {
+    std.perf.now_ns() / 1000000
+}
+
+pub fn stamp_text() -> str needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt = try { std.time.local(ts)? } catch { _ => return "unix:${std.time.wall_ns() / 1000000000}" }
+    "$dt"
+}
+
+pub fn now_secs() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1000000000
+}
+
+pub fn fmt_clock(ms: u64) -> str {
+    let total_secs = ms / 1000
+    let m = total_secs / 60
+    let s = total_secs % 60
+    if s < 10 { "$m:0$s" } else { "$m:$s" }
+}
+
+pub fn mode_label(mode: u64) -> str {
+    match mode {
+        MODE_SHORT => "short break"
+        MODE_LONG => "long break"
+        _ => "work"
+    }
+}
+
+fn config_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "$home/.config/izuru"
+}
+
+fn config_path() -> str needs { std.sys.Env } {
+    "${config_dir()}/config.txt"
+}
+
+pub fn load_config() -> app.kan.Config needs { std.sys.Env, std.sys.Fs } {
+    let path = config_path()
+    let cfg = app.kan.Config { base_url: app.kan.default_base_url(), api_key: "", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+    if std.sys.Fs.exists(path) ?? false {
+        let text = std.sys.Fs.read_text(path) ?? ""
+        cfg = app.kan.parse_config(text)
+    }
+    let env_key = std.sys.Env.var("KAN_API_TOKEN") ?? ""
+    if !env_key.is_empty() {
+        cfg.api_key = env_key
+    }
+    let env_base = std.sys.Env.var("KAN_BASE_URL") ?? ""
+    if !env_base.is_empty() {
+        cfg.base_url = env_base
+    }
+    cfg
+}
+
+fn save_config_file(c: app.kan.Config) needs { std.sys.Env, std.sys.Fs } {
+    let _made = std.sys.Fs.make_dir_all(config_dir()) ?? ()
+    let _w = std.sys.write_text(config_path(), app.kan.render_config(c)) ?? ()
+}
+
+fn fresh_session(s: State) -> app.timer.Session {
+    match s.mode {
+        MODE_SHORT => app.timer.new(s.cfg.short_break_secs),
+        MODE_LONG => app.timer.new(s.cfg.long_break_secs),
+        _ => app.timer.new(s.cfg.work_secs),
+    }
+}
+
+fn initial_state() -> State needs { std.sys.Env, std.sys.Fs } {
+    let cfg = load_config()
+    let sess = app.timer.new(cfg.work_secs)
+    State {
+        cfg: cfg.clone(),
+        screen: SCR_CONFIG,
+        ws_id: "",
+        boards: [],
+        lists: [],
+        sel_board_name: "",
+        sel_list_ix: 0,
+        sel_card_id: "",
+        sel_card_title: "",
+        session: sess,
+        mode: MODE_WORK,
+        completed_run: 0,
+        status: if cfg.api_key.is_empty() { "Set your Kan API key to begin." } else { "Config loaded. Load boards when ready." },
+        base_text: cfg.base_url.clone(),
+        key_text: cfg.api_key.clone(),
+        stats_text: "",
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {})
+    v.col("root", ui.Box { gap: 10.0, pad: ui.Insets { top: 12.0, bottom: 12.0, left: 16.0, right: 16.0 } }) { mut v =>
+        v.text("title", "🍅 todoro", st)
+        match s.screen {
+            SCR_CONFIG => {
+                v.text("cfg-help", "Kan base URL + API key (file ~/.config/izuru/config.txt, mode 0600; env KAN_API_TOKEN wins when set).", st)
+                v.field("base", "Base URL", s.base_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.BaseEdited(t) })
+                v.field("key", "API key", s.key_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.KeyEdited(t) })
+                v.row("cfg-btns", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("save", "Save", Msg.SaveConfig)
+                    v.button("reload", "Reload file", Msg.ReloadConfig)
+                    v.button("boards", "Load boards", Msg.LoadBoards)
+                }
+            }
+            SCR_BOARDS => {
+                v.text("boards-h", "Boards:", st)
+                for i in 0..s.boards.len() {
+                    v.button("board-$i", s.boards[i].name.clone(), Msg.PickBoard(i))
+                }
+                v.button("cfg-back", "Config", Msg.Back)
+            }
+            SCR_LISTS => {
+                v.text("lists-h", "Lists on ${s.sel_board_name}:", st)
+                for i in 0..s.lists.len() {
+                    v.button("list-$i", "${s.lists[i].name} (${s.lists[i].cards.len()})", Msg.PickList(i))
+                }
+                v.button("boards-back", "Boards", Msg.LoadBoards)
+            }
+            SCR_CARDS => {
+                v.text("cards-h", "Cards in ${s.lists[s.sel_list_ix].name}:", st)
+                for i in 0..s.lists[s.sel_list_ix].cards.len() {
+                    v.button("card-$i", s.lists[s.sel_list_ix].cards[i].title.clone(), Msg.PickCard(i))
+                }
+                v.button("lists-back", "Lists", Msg.Back)
+            }
+            SCR_TIMER => {
+                v.text("card", s.sel_card_title.clone(), st)
+                v.text("mode", mode_label(s.mode), st)
+                v.text("clock", fmt_clock(app.timer.remaining_ms(s.session, now_ms())), st)
+                v.row("timer-btns", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("start", "Start", Msg.StartTimer)
+                    v.button("pause", "Pause", Msg.PauseTimer)
+                    v.button("resume", "Resume", Msg.ResumeTimer)
+                    v.button("void", "Void", Msg.VoidTimer)
+                }
+                v.row("timer-btns2", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("done", "Mark done", Msg.MarkDone)
+                    v.button("stats", "Stats", Msg.OpenStats)
+                    v.button("back", "Back", Msg.Back)
+                }
+            }
+            SCR_STATS => {
+                v.text("stats", s.stats_text.clone(), st)
+                v.button("back2", "Back", Msg.Back)
+            }
+            _ => {
+                v.text("unknown", "unknown screen", st)
+            }
+        }
+        v.text("status", s.status.clone(), st)
+    }
+}
+
+@derive(sql.Row, Copy)
+pub struct AggRow {
+    total: i64
+    day: i64
+    week: i64
+}
+
+fn log_pomodoro(card_id: str, eighths: u64, synced: bool) -> bool needs { sql.Db, std.sys.Clock } {
+    let flag: i64 = if synced { 1 } else { 0 }
+    try {
+        let _n = sql.exec(
+            "INSERT INTO pomodoros(card_id, credited_eighths, finished_at_secs, synced) VALUES(?, ?, ?, ?)",
+            [sql.text(card_id), sql.int(eighths.to_i64()), sql.int(now_secs()), sql.int(flag)],
+        )?
+        true
+    } catch { _ => false }
+}
+
+fn stats_query() -> str needs { sql.Db, std.sys.Clock } {
+    let blank = AggRow { total: 0, day: 0, week: 0 }
+    let row = try { sql.query_one<AggRow>(
+        "SELECT COALESCE(SUM(credited_eighths), 0) AS total, COALESCE(SUM(CASE WHEN finished_at_secs >= ? - 86400 THEN credited_eighths ELSE 0 END), 0) AS day, COALESCE(SUM(CASE WHEN finished_at_secs >= ? - 604800 THEN credited_eighths ELSE 0 END), 0) AS week FROM pomodoros",
+        [sql.int(now_secs()), sql.int(now_secs())],
+    )? } catch { _ => blank }
+    "Pomodoros (credited): all time ${app.counter.format_amount(row.total.to_u64())} · last 24h ${app.counter.format_amount(row.day.to_u64())} · last 7d ${app.counter.format_amount(row.week.to_u64())} (rolling windows, not calendar days)"
+}
+
+pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let dir = "$home/.config/izuru"
+    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }), sql.sqlite.Open("$dir/todoro.db", .{}) } {
+        let _made = std.sys.Fs.make_dir_all(dir) ?? ()
+        let _schema = sql.exec_script("CREATE TABLE IF NOT EXISTS pomodoros(id INTEGER PRIMARY KEY, card_id TEXT NOT NULL, credited_eighths INTEGER NOT NULL, finished_at_secs INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0)") ?? ()
+        ui.app.run("todoro", 520.0, 600.0, initial_state(), draw, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
+            match move msg {
+                Msg.BaseEdited(t) => { s.base_text = t }
+                Msg.KeyEdited(t) => { s.key_text = t }
+                Msg.SaveConfig => {
+                    s.cfg.base_url = s.base_text.clone()
+                    s.cfg.api_key = s.key_text.clone()
+                    save_config_file(s.cfg.clone())
+                    s.status = "Config saved."
+                }
+                Msg.ReloadConfig => {
+                    s.cfg = load_config()
+                    s.base_text = s.cfg.base_url.clone()
+                    s.key_text = s.cfg.api_key.clone()
+                    s.status = "Config reloaded from file."
+                }
+                Msg.LoadBoards => {
+                    let ws = try { app.kan.fetch_workspaces(s.cfg.clone())? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => app.kan.WorkspaceList { results: [] } }
+                    if ws.results.len() == 0 {
+                        s.status = "Could not load workspaces — check base URL/key (Save first)."
+                    } else {
+                        s.ws_id = ws.results[0].workspace.publicId.clone()
+                        let boards = try { app.kan.fetch_boards(s.cfg.clone(), s.ws_id.clone())? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => Vec<app.kan.BoardRef>.new() }
+                        if boards.len() == 0 {
+                            s.status = "No boards visible to this key."
+                        } else {
+                            s.boards = boards
+                            s.screen = SCR_BOARDS
+                            s.status = "Boards loaded."
+                        }
+                    }
+                }
+                Msg.PickBoard(ix) => {
+                    let bid = s.boards[ix].publicId.clone()
+                    s.sel_board_name = s.boards[ix].name.clone()
+                    let board = try { app.kan.fetch_board(s.cfg.clone(), bid)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => app.kan.KanBoard { publicId: "", name: "", lists: [] } }
+                    if board.lists.len() == 0 {
+                        s.status = "Board fetch failed or board has no lists."
+                    } else {
+                        s.lists = board.lists
+                        s.screen = SCR_LISTS
+                        s.status = "Board loaded."
+                    }
+                }
+                Msg.PickList(ix) => {
+                    s.sel_list_ix = ix
+                    s.screen = SCR_CARDS
+                }
+                Msg.PickCard(ix) => {
+                    s.sel_card_id = s.lists[s.sel_list_ix].cards[ix].publicId.clone()
+                    s.sel_card_title = s.lists[s.sel_list_ix].cards[ix].title.clone()
+                    s.mode = MODE_WORK
+                    s.session = app.timer.new(s.cfg.work_secs)
+                    s.completed_run = 0
+                    s.screen = SCR_TIMER
+                    s.status = "Card selected. Press Start."
+                }
+                Msg.StartTimer => {
+                    s.session = app.timer.start(mut s.session, now_ms())
+                }
+                Msg.PauseTimer => {
+                    s.session = app.timer.pause(mut s.session, now_ms())
+                }
+                Msg.ResumeTimer => {
+                    s.session = app.timer.start(mut s.session, now_ms())
+                }
+                Msg.VoidTimer => {
+                    let now = now_ms()
+                    let credit = app.timer.credit_eighths(s.session, now)
+                    if s.mode == MODE_WORK && credit > 0 {
+                        let mins = app.timer.focused_ms(s.session, now) / 60000
+                        let comment = "🍅 Pomodoro voided after ${mins}m — credit +${app.counter.format_amount(credit)} <!-- todoro:${s.sel_card_id}:${now} -->"
+                        let written = try { app.kan.write_back(s.cfg.clone(), s.sel_card_id.clone(), credit, comment)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => "" }
+                        let synced = !written.is_empty()
+                        if synced { s.sel_card_title = written }
+                        let _logged = log_pomodoro(s.sel_card_id.clone(), credit, synced)
+                        s.status = if synced { "Voided; credit +${app.counter.format_amount(credit)} written to Kan." } else { "Voided; Kan write-back FAILED (logged locally unsynced)." }
+                    } else {
+                        s.status = "Session voided (no credit)."
+                    }
+                    s.session = app.timer.new(s.cfg.work_secs)
+                    s.mode = MODE_WORK
+                }
+                Msg.MarkDone => {
+                    let done_id = ""
+                    for l in s.lists.clone() {
+                        if l.name == "Done" { done_id = l.publicId.clone() }
+                    }
+                    if done_id.is_empty() {
+                        s.status = "No list named Done on this board."
+                    } else {
+                        let st = try { app.kan.move_card(s.cfg.clone(), s.sel_card_id.clone(), done_id)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => 0 }
+                        s.status = if st == 200 { "Card moved to Done." } else { "Move to Done failed." }
+                    }
+                }
+                Msg.OpenStats => {
+                    s.stats_text = stats_query()
+                    s.screen = SCR_STATS
+                }
+                Msg.Back => {
+                    match s.screen {
+                        SCR_CARDS => { s.screen = SCR_LISTS }
+                        SCR_TIMER => { s.screen = SCR_CARDS }
+                        SCR_STATS => { s.screen = SCR_TIMER }
+                        _ => { s.screen = SCR_CONFIG }
+                    }
+                }
+                Msg.Tick => {
+                    let now = now_ms()
+                    if app.timer.is_complete(s.session, now) {
+                        if s.mode == MODE_WORK {
+                            let comment = "🍅 Pomodoro complete — ${s.cfg.work_secs / 60}m · ${stamp_text()} (work) <!-- todoro:${s.sel_card_id}:${now} -->"
+                            let written = try { app.kan.write_back(s.cfg.clone(), s.sel_card_id.clone(), 8, comment)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => "" }
+                            let synced = !written.is_empty()
+                            if synced { s.sel_card_title = written }
+                            let _logged = log_pomodoro(s.sel_card_id.clone(), 8, synced)
+                            s.completed_run = s.completed_run + 1
+                            s.mode = if s.completed_run % 4 == 0 { MODE_LONG } else { MODE_SHORT }
+                            s.session = fresh_session(s)
+                            s.status = if synced { "🍅 Pomodoro logged to Kan. Break — press Start." } else { "Pomodoro done; Kan write-back FAILED (logged locally unsynced)." }
+                        } else {
+                            s.mode = MODE_WORK
+                            s.session = app.timer.new(s.cfg.work_secs)
+                            s.status = "Break over — press Start for the next pomodoro."
+                        }
+                    }
+                }
+            }
+            if s.session.running {
+                cmds.after(std.time.millis(250), Msg.Tick)
+            }
+        })
+    }
+}

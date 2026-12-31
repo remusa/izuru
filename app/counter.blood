@@ -1,0 +1,110 @@
+// Title-counter logic for the `<amount> 🍅 <title>` convention observed on
+// the Kan board (e.g. `2¾ 🍅 A Tour of Something`, `65⅜ 🍅 …`).
+//
+// Amounts are cumulative pomodoros (1 pomodoro = 25 min focused time),
+// stored internally as integer eighths to avoid float drift. Fractions come
+// from partial sessions, credited as focused_secs/1500 rounded to the
+// nearest eighth (decided 2026-12-31; a completed pomodoro is exactly 8).
+namespace app.counter
+
+pub const EIGHTHS_PER_POMODORO: u64 = 8
+pub const POMODORO_SECS: u64 = 1500
+
+// Parse "<amount> 🍅 <rest>" -> (eighths, rest). No prefix -> (0, title).
+// Tolerates plain decimals ("2.75 🍅 X") from hand edits; glyphs canonical.
+pub fn parse_amount(title: str) -> (u64, str) {
+    let marker = " 🍅 "
+    let idx = title.find(marker) ?? return (0, title.clone())
+    if idx == 0 { return (0, title.clone()) }
+    let amount_text = title[0..idx].clone()
+    let rest = title[idx + marker.len()..].clone()
+    let eighths = parse_amount_text(amount_text) ?? return (0, title.clone())
+    (eighths, rest)
+}
+
+fn parse_amount_text(text: str) -> Option<u64> {
+    // Glyph form: "<whole><glyph>" or "<whole>", e.g. "2¾", "48".
+    let glyphs = ["⅛", "¼", "⅜", "½", "⅝", "¾", "⅞"]
+    let gi: u64 = 0
+    for g in glyphs {
+        if text.ends_with(g) {
+            let whole_text = text[0..text.len() - g.len()]
+            if whole_text.is_empty() { return Option.None }
+            let whole = std.num.parse_u64(whole_text) ?? return Option.None
+            return Option.Some(whole * EIGHTHS_PER_POMODORO + gi + 1)
+        }
+        gi = gi + 1
+    }
+    // Decimal form: "2.75" (hundredths only off the eighth grid are not
+    // expected, but accept any 2-dp decimal and round to nearest eighth).
+    if text.contains(".") {
+        let parts = text.split(".")
+        if parts.len() != 2 { return Option.None }
+        let whole = std.num.parse_u64(parts[0]) ?? return Option.None
+        let frac = parts[1]
+        if frac.len() == 0 || frac.len() > 2 { return Option.None }
+        let fv = std.num.parse_u64(frac) ?? return Option.None
+        let scale = if frac.len() == 1 { 10 } else { 100 }
+        // eighths = round(fv * 8 / scale), ties away from zero via +scale/2
+        let e = (fv * EIGHTHS_PER_POMODORO + scale / 2) / scale
+        return Option.Some(whole * EIGHTHS_PER_POMODORO + e)
+    }
+    let whole = std.num.parse_u64(text) ?? return Option.None
+    Option.Some(whole * EIGHTHS_PER_POMODORO)
+}
+
+pub fn format_amount(eighths: u64) -> str {
+    let glyphs = ["⅛", "¼", "⅜", "½", "⅝", "¾", "⅞"]
+    let whole = eighths / EIGHTHS_PER_POMODORO
+    let rem = eighths % EIGHTHS_PER_POMODORO
+    if rem == 0 { return "$whole" }
+    if whole == 0 { return glyphs[rem - 1].clone() }
+    "$whole${glyphs[rem - 1]}"
+}
+
+pub fn apply_credit(title: str, credit_eighths: u64) -> str {
+    let (current, rest) = parse_amount(title)
+    "${format_amount(current + credit_eighths)} 🍅 $rest"
+}
+
+// Credit for one session: completed -> exactly 1 pomodoro (8 eighths);
+// otherwise focused seconds / 1500 rounded to nearest eighth, ties up.
+pub fn credit_eighths(focused_secs: u64, completed: bool) -> u64 {
+    if completed { return EIGHTHS_PER_POMODORO }
+    (focused_secs * EIGHTHS_PER_POMODORO + POMODORO_SECS / 2) / POMODORO_SECS
+}
+
+test "parse glyph amount" {
+    assert parse_amount("2¾ 🍅 A Tour of Something") == (22, "A Tour of Something")
+    assert parse_amount("48 🍅 Certification") == (384, "Certification")
+    assert parse_amount("59⅛ 🍅 Course") == (473, "Course")
+}
+
+test "parse plain and absent prefixes" {
+    assert parse_amount("Plain title") == (0, "Plain title")
+    assert parse_amount("2.75 🍅 Decimal") == (22, "Decimal")
+    assert parse_amount("🍅 starts with marker") == (0, "🍅 starts with marker")
+}
+
+test "format is canonical" {
+    assert format_amount(22) == "2¾"
+    assert format_amount(384) == "48"
+    assert format_amount(1) == "⅛"
+    assert format_amount(0) == "0"
+}
+
+test "apply credit increments by one pomodoro" {
+    assert apply_credit("2¾ 🍅 A Tour of Something", 8) == "3¾ 🍅 A Tour of Something"
+    assert apply_credit("Fresh card", 8) == "1 🍅 Fresh card"
+    assert apply_credit("Fresh card", 4) == "½ 🍅 Fresh card"
+}
+
+test "partial credit rounds to nearest eighth" {
+    assert credit_eighths(1500, true) == 8
+    assert credit_eighths(750, false) == 4
+    assert credit_eighths(93, false) == 0
+    assert credit_eighths(94, false) == 1
+    assert credit_eighths(70 * 60, true) == 8
+    // the reference card: 70 focused minutes ≈ 22.4 eighths -> 22 = 2¾
+    assert credit_eighths(70 * 60, false) == 22
+}

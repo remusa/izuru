@@ -1,0 +1,102 @@
+// Pure timer-session logic (all timestamps are monotonic ms supplied by the
+// caller — std.perf.now_ns()/1_000_000 in the app, literals in tests).
+//
+// Deadline-based, not tick-counting: remaining time is always derived from
+// accumulated focused time, so missed/delayed ticks (or a suspend) cannot
+// drift the countdown — on resume the next tick recomputes from the clock.
+// Paused wall time never accumulates (Pomello segment-summing semantics).
+namespace app.timer
+
+@derive(Copy)
+pub struct Session {
+    duration_secs: u64
+    accumulated_ms: u64
+    running_since_ms: u64
+    running: bool
+    started_ever: bool
+}
+
+pub fn new(duration_secs: u64) -> Session {
+    Session { duration_secs, accumulated_ms: 0, running_since_ms: 0, running: false, started_ever: false }
+}
+
+pub fn focused_ms(s: Session, now_ms: u64) -> u64 {
+    if s.running {
+        s.accumulated_ms + (now_ms - s.running_since_ms)
+    } else {
+        s.accumulated_ms
+    }
+}
+
+pub fn remaining_ms(s: Session, now_ms: u64) -> u64 {
+    let total_ms = s.duration_secs * 1000
+    let focused = focused_ms(s, now_ms)
+    if focused >= total_ms { 0 } else { total_ms - focused }
+}
+
+pub fn is_complete(s: Session, now_ms: u64) -> bool {
+    s.started_ever && remaining_ms(s, now_ms) == 0
+}
+
+pub fn start(mut s: Session, now_ms: u64) -> Session {
+    if !s.running && !is_complete(s, now_ms) {
+        s.running = true
+        s.running_since_ms = now_ms
+        s.started_ever = true
+    }
+    s
+}
+
+pub fn pause(mut s: Session, now_ms: u64) -> Session {
+    if s.running {
+        s.accumulated_ms = focused_ms(s, now_ms)
+        s.running = false
+    }
+    s
+}
+
+pub fn reset(s: Session) -> Session {
+    new(s.duration_secs)
+}
+
+// Credit (eighths of a pomodoro) for ending this session now.
+// Completed (ran to zero) -> exactly 8. Otherwise focused time rounded to
+// the nearest eighth of the 25-min unit, ties up — the counter rule.
+pub fn credit_eighths(s: Session, now_ms: u64) -> u64 {
+    if is_complete(s, now_ms) { return 8 }
+    let focused = focused_ms(s, now_ms)
+    (focused * 8 + 750000) / 1500000
+}
+
+test "counts down from duration" {
+    let s = start(mut new(1500), 100000)
+    assert remaining_ms(s, 100000) == 1500000
+    assert remaining_ms(s, 100000 + 60000) == 1440000
+    assert !is_complete(s, 100000 + 60000)
+}
+
+test "pause excludes wall time" {
+    let s = pause(mut start(mut new(1500), 0), 600000)
+    assert remaining_ms(s, 999999) == 900000
+    let s2 = start(mut s, 5000000)
+    assert remaining_ms(s2, 5000000 + 1000) == 899000
+}
+
+test "completes exactly at duration" {
+    let s = start(mut new(60), 0)
+    assert is_complete(s, 60000)
+    assert credit_eighths(s, 60000) == 8
+}
+
+test "partial credit matches the counter rule" {
+    let s = start(mut new(1500), 0)
+    assert credit_eighths(s, 750000) == 4
+    assert credit_eighths(s, 100) == 0
+    let p = pause(mut s, 420000)
+    assert credit_eighths(p, 99999999) == 2
+}
+
+test "reset clears the session" {
+    let s = reset(start(mut new(1500), 0))
+    assert !s.started_ever && !s.running && s.accumulated_ms == 0
+}
