@@ -1,0 +1,70 @@
+// P5 probe: HTTP in flight (scoped fork) while the main thread ticks.
+// Pass criterion: tick loop (50 ms cadence) keeps cadence during the request;
+// worst tick gap reported, must stay under ~100 ms over target (brief: <100 ms
+// frame latency). HTTP runs in a fork; ticks run on the calling thread.
+namespace app.probes.p5
+
+pub fn base_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KAN_BASE_URL") ?? "https://kan.example.com/api/v1"
+}
+
+@derive(std.Json)
+pub struct WorkspaceRef {
+    publicId: str
+    name: str
+    slug: str
+}
+
+@derive(std.Json)
+pub struct WorkspaceEntry {
+    role: str
+    workspace: WorkspaceRef
+}
+
+@derive(std.Json)
+pub struct WorkspaceList {
+    results: Vec<WorkspaceEntry>
+}
+
+pub fn fetch_board_count(token: str) -> u64 needs { http.Client, std.sys.Env } fails { http.ClientError } {
+    let url = "${base_url()}/workspaces"
+    let req = http.ClientRequest.get(url).with_bearer(token) ?? http.ClientRequest.get(url)
+    let list = http.Client.execute(req)?.filter_status_ok()?.json<WorkspaceList>()?
+    list.results.len()
+}
+
+pub fn main() -> u8 fails { http.ClientError, std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }), std.tasks.PoolTasks } {
+        let token = std.sys.Env.var("KAN_API_TOKEN") ?? ""
+        if token.is_empty() {
+            std.sys.Stdio.eprintln("P5 FAIL: KAN_API_TOKEN not set")
+            return 1
+        }
+        let start_ns = std.perf.now_ns()
+        scope {
+            let task = fork { try fetch_board_count(token.clone()) }
+            let ticks: u64 = 0
+            let worst_gap_ns: u64 = 0
+            let last_ns = std.perf.now_ns()
+            loop {
+                if task.is_finished() { break }
+                let _slept = std.tasks.sleep(std.time.millis(50)) ?? ()
+                let now = std.perf.now_ns()
+                let gap = now - last_ns
+                if gap > worst_gap_ns { worst_gap_ns = gap }
+                last_ns = now
+                ticks = ticks + 1
+                if ticks > 200 { break }
+            }
+            let count = task.join_ok()?
+            let elapsed_ms = (std.perf.now_ns() - start_ns) / 1000000
+            std.sys.Stdio.write_out("workspaces=$count ticks=$ticks elapsed_ms=$elapsed_ms worst_tick_gap_ms=${worst_gap_ns / 1000000}\n")?
+            if worst_gap_ns < 100000000 {
+                std.sys.Stdio.write_out("P5 PASS\n")?
+                return 0
+            }
+            std.sys.Stdio.eprintln("P5 FAIL: worst tick gap over 100 ms")
+            return 1
+        }
+    }
+}

@@ -1,0 +1,106 @@
+// P3 probe: write path against a DISPOSABLE test card (env KAN_TEST_CARD).
+//  - POST /cards/{id}/comments
+//  - PATCH /cards/{id} title (with the board's `<amount> 🍅` prefix convention)
+//  - re-read card + activities to verify both writes landed
+// Pass criterion: comment visible in activities, new title on re-read GET.
+namespace app.probes.p3
+
+pub fn base_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KAN_BASE_URL") ?? "https://kan.example.com/api/v1"
+}
+
+@derive(std.Json)
+pub struct CommentPost {
+    comment: str
+}
+
+@derive(std.Json)
+pub struct TitlePatch {
+    title: str
+}
+
+@derive(std.Json)
+pub struct CardRef {
+    publicId: str
+    title: str
+}
+
+@derive(std.Json)
+pub struct ActivityComment {
+    comment: str
+}
+
+@derive(std.Json)
+pub struct Activity {
+    type: str
+    comment: Option<ActivityComment>
+}
+
+@derive(std.Json)
+pub struct Activities {
+    results: Vec<Activity>
+}
+
+pub fn post_comment(card_id: str, token: str, text: str) -> u16 needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest
+        .post("${base_url()}/cards/$card_id/comments")
+        .with_bearer(token)?
+        .with_json(CommentPost { comment: text.clone() })
+    let resp = http.Client.execute(req)?.filter_status_ok()?
+    resp.status
+}
+
+pub fn patch_title(card_id: str, token: str, title: str) -> u16 needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest
+        .patch("${base_url()}/cards/$card_id")
+        .with_bearer(token)?
+        .with_json(TitlePatch { title: title.clone() })
+    let resp = http.Client.execute(req)?.filter_status_ok()?
+    resp.status
+}
+
+pub fn get_card(card_id: str, token: str) -> CardRef needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest
+        .get("${base_url()}/cards/$card_id")
+        .with_bearer(token)?
+    http.Client.execute(req)?.filter_status_ok()?.json<CardRef>()?
+}
+
+pub fn get_activities(card_id: str, token: str) -> Activities needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest
+        .get("${base_url()}/cards/$card_id/activities?limit=10")
+        .with_bearer(token)?
+    http.Client.execute(req)?.filter_status_ok()?.json<Activities>()?
+}
+
+pub fn main() -> u8 fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }) } {
+        let token = std.sys.Env.var("KAN_API_TOKEN") ?? ""
+        let card_id = std.sys.Env.var("KAN_TEST_CARD") ?? ""
+        if token.is_empty() || card_id.is_empty() {
+            std.sys.Stdio.eprintln("P3 FAIL: KAN_API_TOKEN / KAN_TEST_CARD not set")
+            return 1
+        }
+        let before = get_card(card_id, token)?
+        std.sys.Stdio.write_out("before: ${before.title}\n")?
+        let comment_status = post_comment(card_id, token, "🍅 Pomodoro complete — 25m · 2026-12-31 12:00 (work) <!-- todoro:p3-probe -->")?
+        std.sys.Stdio.write_out("comment POST -> $comment_status\n")?
+        let title_status = patch_title(card_id, token, "1 🍅 P3 probe card (disposable)")?
+        std.sys.Stdio.write_out("title PATCH -> $title_status\n")?
+        let after = get_card(card_id, token)?
+        let acts = get_activities(card_id, token)?
+        let found_comment = false
+        for a in acts.results {
+            if a.comment is .Some(c) {
+                if c.comment.contains("todoro:p3-probe") { found_comment = true }
+            }
+        }
+        std.sys.Stdio.write_out("after: ${after.title}\n")?
+        if after.title.starts_with("1 🍅") && found_comment {
+            std.sys.Stdio.write_out("P3 PASS\n")?
+            return 0
+        }
+        std.sys.Stdio.eprintln("P3 FAIL: title='${after.title}' comment_found=$found_comment")
+        return 1
+    }
+}

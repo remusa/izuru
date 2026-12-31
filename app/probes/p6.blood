@@ -1,0 +1,49 @@
+// P6 probe: persistence — config file (+ its actual permission bits) and a
+// file-backed SQLite pomodoro log via sql.sqlite.
+// Pass criterion (brief): restart preserves config+log; key file is 0600.
+// The 0600 half is the risky part: std.sys.Fs has no chmod/create-mode API
+// found in `blood map`, so this probe reports the real mode instead of faking it.
+namespace app.probes.p6
+
+@derive(sql.Row)
+pub struct PomoRow {
+    id: i64
+    card_id: str
+    credited_eighths: i64
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, sql.Error, std.Malformed } {
+    provide { std.sys.Host } {
+        let dir = "/tmp/izuru-p6"
+        std.sys.Fs.make_dir_all(dir)?
+        let token = std.sys.Env.var("KAN_API_TOKEN") ?? ""
+        let cfg = "base_url=https://kan.example.com/api/v1\napi_key=$token\nwork_secs=1500\n"
+        let cfg_path = "$dir/config.txt"
+        std.sys.write_text(cfg_path, cfg)?
+        let back = std.sys.Fs.read_text(cfg_path)?
+        let st = std.sys.Fs.lstat(cfg_path)?
+        std.sys.Stdio.write_out("config round-trip: ${back.contains("kan.example.com")} mode_octal=${st.mode}\n")?
+        if !back.contains("kan.example.com") {
+            std.sys.Stdio.eprintln("P6 FAIL: config did not round-trip")
+            return 1
+        }
+    }
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/izuru-p6/todoro.db", .{}) } {
+        sql.exec_script("CREATE TABLE IF NOT EXISTS pomodoros(id INTEGER PRIMARY KEY, card_id TEXT NOT NULL, credited_eighths INTEGER NOT NULL)")?
+        let made = sql.returning_one<PomoRow>(
+            "INSERT INTO pomodoros(card_id, credited_eighths) VALUES(?, ?) RETURNING id, card_id, credited_eighths",
+            [sql.text("cd0000000001"), sql.int(8)],
+        )?
+        let found = sql.query_one<PomoRow>(
+            "SELECT id, card_id, credited_eighths FROM pomodoros WHERE id = ?",
+            [sql.int(made.id)],
+        )?
+        std.sys.Stdio.write_out("sqlite log row: id=${found.id} card=${found.card_id} eighths=${found.credited_eighths}\n")?
+        if found.credited_eighths == 8 {
+            std.sys.Stdio.write_out("P6 sqlite PASS (config mode reported above — see SPIKE_REPORT)\n")?
+            return 0
+        }
+        std.sys.Stdio.eprintln("P6 FAIL: sqlite row mismatch")
+        return 1
+    }
+}

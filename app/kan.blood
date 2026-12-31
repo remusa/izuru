@@ -1,0 +1,182 @@
+// Kan API client (base URL + Bearer key from config; see /api/v1/openapi.json
+// on the instance — shapes verified live 2026-12-31, see spike brief).
+// All functions declare `needs { http.Client }`; the app root provides the
+// live layer stack (ClientFetch + TLS) or tests provide http.Client.Stub.
+namespace app.kan
+
+pub struct Config {
+    base_url: str
+    api_key: str
+    work_secs: u64
+    short_break_secs: u64
+    long_break_secs: u64
+}
+
+pub fn default_base_url() -> str {
+    "https://kan.example.com/api/v1"
+}
+
+pub fn render_config(c: Config) -> str {
+    "base_url=${c.base_url}\napi_key=${c.api_key}\nwork_secs=${c.work_secs}\nshort_break_secs=${c.short_break_secs}\nlong_break_secs=${c.long_break_secs}\n"
+}
+
+pub fn parse_config(text: str) -> Config {
+    let out = Config { base_url: default_base_url(), api_key: "", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() == 2 {
+            let v = parts[1].trim()
+            match parts[0].trim() {
+                "base_url" => { out.base_url = v.clone() }
+                "api_key" => { out.api_key = v.clone() }
+                "work_secs" => { out.work_secs = std.num.parse_u64(v) ?? out.work_secs }
+                "short_break_secs" => { out.short_break_secs = std.num.parse_u64(v) ?? out.short_break_secs }
+                "long_break_secs" => { out.long_break_secs = std.num.parse_u64(v) ?? out.long_break_secs }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct WorkspaceRef {
+    publicId: str
+    name: str
+    slug: str
+}
+
+@derive(std.Json)
+pub struct WorkspaceEntry {
+    role: str
+    workspace: WorkspaceRef
+}
+
+@derive(std.Json)
+pub struct WorkspaceList {
+    results: Vec<WorkspaceEntry>
+}
+
+@derive(std.Json)
+pub struct BoardRef {
+    publicId: str
+    name: str
+}
+
+@derive(std.Json)
+pub struct BoardsResponse {
+    results: Vec<BoardRef>
+}
+
+@derive(std.Json)
+pub struct CardRef {
+    publicId: str
+    title: str
+}
+
+@derive(std.Json)
+pub struct KanList {
+    publicId: str
+    name: str
+    cards: Vec<CardRef>
+}
+
+@derive(std.Json)
+pub struct KanBoard {
+    publicId: str
+    name: str
+    lists: Vec<KanList>
+}
+
+@derive(std.Json)
+pub struct CommentPost {
+    comment: str
+}
+
+@derive(std.Json)
+pub struct TitlePatch {
+    title: str
+}
+
+@derive(std.Json)
+pub struct MovePatch {
+    listPublicId: str
+}
+
+fn req(method_url: str, key: str) -> http.ClientRequest {
+    http.ClientRequest.get(method_url).with_bearer(key) ?? http.ClientRequest.get(method_url)
+}
+
+pub fn fetch_workspaces(c: Config) -> WorkspaceList needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let r = http.Client.execute(req("${c.base_url}/workspaces", c.api_key.clone()))?
+    r.filter_status_ok()?.json<WorkspaceList>()?
+}
+
+pub fn fetch_boards(c: Config, workspace_id: str) -> Vec<BoardRef> needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let r = http.Client.execute(req("${c.base_url}/workspaces/$workspace_id/boards", c.api_key.clone()))?
+    r.filter_status_ok()?.json<BoardsResponse>()?.results
+}
+
+pub fn fetch_board(c: Config, board_id: str) -> KanBoard needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let r = http.Client.execute(req("${c.base_url}/boards/$board_id", c.api_key.clone()))?
+    r.filter_status_ok()?.json<KanBoard>()?
+}
+
+pub fn fetch_card(c: Config, card_id: str) -> CardRef needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let r = http.Client.execute(req("${c.base_url}/cards/$card_id", c.api_key.clone()))?
+    r.filter_status_ok()?.json<CardRef>()?
+}
+
+pub fn post_comment(c: Config, card_id: str, text: str) -> u16 needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let q = http.ClientRequest
+        .post("${c.base_url}/cards/$card_id/comments")
+        .with_bearer(c.api_key.clone())?
+        .with_json(CommentPost { comment: text.clone() })
+    http.Client.execute(q)?.filter_status_ok()?.status
+}
+
+pub fn patch_title(c: Config, card_id: str, title: str) -> u16 needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let q = http.ClientRequest
+        .patch("${c.base_url}/cards/$card_id")
+        .with_bearer(c.api_key.clone())?
+        .with_json(TitlePatch { title: title.clone() })
+    http.Client.execute(q)?.filter_status_ok()?.status
+}
+
+pub fn move_card(c: Config, card_id: str, list_id: str) -> u16 needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let q = http.ClientRequest
+        .patch("${c.base_url}/cards/$card_id")
+        .with_bearer(c.api_key.clone())?
+        .with_json(MovePatch { listPublicId: list_id.clone() })
+    http.Client.execute(q)?.filter_status_ok()?.status
+}
+
+// Completion write-back: re-read the card (never clobber a manual edit made
+// during the session), apply the credit to its current title, PATCH it,
+// then post the log comment. Returns the new title.
+pub fn write_back(c: Config, card_id: str, credit_eighths: u64, comment: str) -> str needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let fresh = fetch_card(c, card_id.clone())?
+    let new_title = app.counter.apply_credit(fresh.title.clone(), credit_eighths)
+    patch_title(c, card_id.clone(), new_title.clone())?
+    post_comment(c, card_id, comment)?
+    new_title
+}
+
+test "config round-trips" {
+    let c = Config { base_url: "https://example.test/api/v1", api_key: "kan_x", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+    let back = parse_config(render_config(c))
+    assert back.base_url == "https://example.test/api/v1"
+    assert back.api_key == "kan_x"
+    assert back.work_secs == 1500
+}
+
+test "write_back patches title then comments" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/cards/card00000001", 200, r#"{"publicId":"card00000001","title":"2¾ 🍅 A Tour of Something","extra":1}"#)
+        http.ClientStubCtrl.on_patch("/api/v1/cards/card00000001", 200, "{}")
+        http.ClientStubCtrl.on_post("/api/v1/cards/card00000001/comments", 201, "{}")
+        let c = Config { base_url: "https://kan.example.com/api/v1", api_key: "kan_test", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+        let title = write_back(c, "card00000001", 8, "🍅 Pomodoro complete — 25m")?
+        assert title == "3¾ 🍅 A Tour of Something"
+    }
+}

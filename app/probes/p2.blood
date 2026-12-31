@@ -1,0 +1,77 @@
+// P2 probe: JSON both ways.
+//  - decode a real-shaped Kan board payload (embedded lists[].cards[]) into
+//    minimal typed structs (unknown fields tolerated or not — finding either way)
+//  - encode a comment write payload with std.json.encode and check the bytes
+// Pass criterion: live board parse succeeds; encoded payload is exact JSON.
+namespace app.probes.p2
+
+pub fn base_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KAN_BASE_URL") ?? "https://kan.example.com/api/v1"
+}
+
+@derive(std.Json)
+pub struct KanCardRef {
+    publicId: str
+    title: str
+}
+
+@derive(std.Json)
+pub struct KanList {
+    publicId: str
+    name: str
+    cards: Vec<KanCardRef>
+}
+
+@derive(std.Json)
+pub struct KanBoard {
+    publicId: str
+    name: str
+    lists: Vec<KanList>
+}
+
+@derive(std.Json)
+pub struct CommentPost {
+    comment: str
+}
+
+pub fn encode_comment(text: str) -> str {
+    std.json.encode(CommentPost { comment: text.clone() })
+}
+
+pub fn fetch_board(board_id: str, token: str) -> KanBoard needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest
+        .get("${base_url()}/boards/$board_id")
+        .with_bearer(token)?
+    http.Client.execute(req)?.filter_status_ok()?.json<KanBoard>()?
+}
+
+pub fn main() -> u8 fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }) } {
+        let token = std.sys.Env.var("KAN_API_TOKEN") ?? ""
+        if token.is_empty() {
+            std.sys.Stdio.eprintln("P2 FAIL: KAN_API_TOKEN not set")
+            return 1
+        }
+        let board = fetch_board("bd0000000001", token)?
+        let total_cards: u64 = 0
+        for list in board.lists {
+            total_cards = total_cards + list.cards.len()
+        }
+        let payload = encode_comment("🍅 Pomodoro complete — 25m · 2026-12-31 12:00 (work)")
+        std.sys.Stdio.write_out("board ${board.name}: ${board.lists.len()} lists, $total_cards cards (typed parse OK)\n")?
+        std.sys.Stdio.write_out("encoded comment payload: $payload\n")?
+        std.sys.Stdio.write_out("P2 PASS\n")?
+        return 0
+    }
+}
+
+test "decode tolerates a real-shaped board payload subset" {
+    let raw = r#"{"publicId":"bd0000000001","name":"Web Development","extraField":42,"lists":[{"publicId":"56zbrkl6qj6k","name":"Golang","index":3,"cards":[{"publicId":"cd0000000001","title":"2¾ 🍅 A Tour of Something","cardNumber":1925}]}]}"#
+    let board: KanBoard = std.json.decode(raw)?
+    assert board.lists.len() == 1
+    assert board.lists[0].cards[0].title == "2¾ 🍅 A Tour of Something"
+}
+
+test "encode_comment emits exact JSON" {
+    assert encode_comment("🍅 done") == r#"{"comment":"🍅 done"}"#
+}

@@ -1,0 +1,59 @@
+// P1 probe: HTTPS GET against the real Kan instance with the Bearer key.
+// Pass criterion: 200 + typed WorkspaceList parse, no FFI hacks.
+// Token comes from the KAN_API_TOKEN env var (the KAN_API_TOKEN env var at runtime;
+// never committed, never logged).
+namespace app.probes.p1
+
+pub fn base_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KAN_BASE_URL") ?? "https://kan.example.com/api/v1"
+}
+
+@derive(std.Json)
+pub struct WorkspaceRef {
+    publicId: str
+    name: str
+    slug: str
+}
+
+@derive(std.Json)
+pub struct WorkspaceEntry {
+    role: str
+    workspace: WorkspaceRef
+}
+
+@derive(std.Json)
+pub struct WorkspaceList {
+    results: Vec<WorkspaceEntry>
+}
+
+pub fn fetch_workspaces(token: str) -> WorkspaceList needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest
+        .get("${base_url()}/workspaces")
+        .with_bearer(token)?
+    http.Client.execute(req)?.filter_status_ok()?.json<WorkspaceList>()?
+}
+
+pub fn main() -> u8 fails { http.ClientError, http.InvalidHeader, std.sys.IoError } {
+    provide { std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }) } {
+        let token = std.sys.Env.var("KAN_API_TOKEN") ?? ""
+        if token.is_empty() {
+            std.sys.Stdio.eprintln("P1 FAIL: KAN_API_TOKEN not set")
+            return 1
+        }
+        let list = fetch_workspaces(token)?
+        for entry in list.results {
+            std.sys.Stdio.write_out("workspace ${entry.workspace.publicId} ${entry.workspace.name} (${entry.role})\n")?
+        }
+        std.sys.Stdio.write_out("P1 PASS: ${list.results.len()} workspace(s) over HTTPS\n")?
+        return 0
+    }
+}
+
+test "fetch_workspaces parses a stubbed response" {
+    provide { std.sys.Env.Empty, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/workspaces", 200, r#"{"results":[{"role":"admin","workspace":{"publicId":"ws0000000001","name":"Master","slug":"master"}}]}"#)
+        let list = fetch_workspaces("kan_test")?
+        assert list.results.len() == 1
+        assert list.results[0].workspace.name == "Master"
+    }
+}

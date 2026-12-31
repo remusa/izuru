@@ -1,0 +1,10 @@
+# Blood build artifacts and caches
+.blood/
+**/.blood-cache/
+
+# mise local overrides (the pinned tools live in mise.toml)
+mise.local.toml
+
+# Logs and editor/OS cruft
+*.log
+.DS_Store

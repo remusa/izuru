@@ -1,0 +1,113 @@
+// P4 probe: Blood `ui` desktop window with countdown + Start/Pause/Reset.
+// Pass criterion (brief): window opens, countdown label + buttons work;
+// completion notification path exists (desktop notification OR sound).
+// Feature audit (recorded in SPIKE_REPORT): always-on-top, tray, notifications, sound.
+//  - always-on-top: no `ui.app.run` option found; low-level
+//    `ui.Window.open_layer(..., .FloatingPanel {})` exists (Wayland layer /
+//    floating panel) — NOT reachable from the simple app.run path.
+//  - tray: no tray/menu-bar API found in pkg/ui (grep: only "Stray" hits).
+//  - notifications: pkg/ui.desktop advertises macOS notifications (add dep
+//    in the slice if P4 main app needs it; audited here by inspection).
+//  - sound: pkg/audio + audio.sfx exist in the first-party catalog.
+namespace app.probes.p4
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Start
+    Pause
+    Reset
+    Tick
+}
+
+@derive(Copy)
+pub struct TimerState {
+    remaining_secs: u64
+    running: bool
+    done: bool
+}
+
+pub const WORK_SECS: u64 = 25 * 60
+
+pub fn initial() -> TimerState {
+    TimerState { remaining_secs: WORK_SECS, running: false, done: false }
+}
+
+pub fn reduce(s: TimerState, msg: Msg) -> TimerState {
+    let out = s
+    match msg {
+        Msg.Start => {
+            if !s.done {
+                out.running = true
+            }
+        }
+        Msg.Pause => {
+            out.running = false
+        }
+        Msg.Reset => {
+            out = initial()
+        }
+        Msg.Tick => {
+            if out.running {
+                if out.remaining_secs > 1 {
+                    out.remaining_secs = out.remaining_secs - 1
+                } else {
+                    out.remaining_secs = 0
+                    out.running = false
+                    out.done = true
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn label(s: TimerState) -> str {
+    let m = s.remaining_secs / 60
+    let sec = s.remaining_secs % 60
+    let sec_text = if sec < 10 { "0$sec" } else { "$sec" }
+    if s.done { "🍅 done!" } else { "$m:$sec_text" }
+}
+
+fn draw(s: TimerState, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {})
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("count", label(s), st)
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("start", "Start", Msg.Start)
+            v.button("pause", "Pause", Msg.Pause)
+            v.button("reset", "Reset", Msg.Reset)
+        }
+        if s.done {
+            v.text("done", "Pomodoro complete", st)
+        }
+    }
+}
+
+fn on(mut s: TimerState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s = reduce(s, msg)
+    if s.running {
+        cmds.after(std.time.seconds(1), Msg.Tick)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("todoro P4 probe", 320.0, 200.0, initial(), draw, on)
+    }
+}
+
+test "timer state machine ticks, pauses, completes, resets" {
+    let s0 = initial()
+    assert s0.remaining_secs == 1500
+    assert !s0.running
+    let s1 = reduce(s0, Msg.Start)
+    assert s1.running
+    let s2 = reduce(reduce(s1, Msg.Tick), Msg.Tick)
+    assert s2.remaining_secs == 1498
+    let s3 = reduce(s2, Msg.Pause)
+    assert reduce(s3, Msg.Tick).remaining_secs == 1498
+    let s4 = reduce(s3, Msg.Reset)
+    assert s4.remaining_secs == 1500 && !s4.running && !s4.done
+    assert label(TimerState { remaining_secs: 1498, running: true, done: false }) == "24:58"
+    assert label(TimerState { remaining_secs: 0, running: false, done: true }) == "🍅 done!"
+}
