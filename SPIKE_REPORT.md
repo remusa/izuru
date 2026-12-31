@@ -12,7 +12,8 @@ timer all worked end-to-end in a real (if small) vertical slice, verified
 against the live Kan instance. "With changes" because: (1) Blood is
 pre-alpha — APIs will break before 1.0, budget for pin bumps; (2) the TLS
 stack is explicitly unaudited (AWS-LC wrapper is new); (3) the UI has real
-friction (window geometry ignored, no tray, plaintext API-key field);
+friction (Spaceman tiles the window fullscreen, no tray, plaintext
+API-key field);
 (4) the slice's synchronous HTTP-in-handler design needs the fork pattern
 (P5 proved it exists) before it feels right. None of these block personal
 use on Tier 1; all of them block calling this production-ready.
@@ -24,7 +25,7 @@ use on Tier 1; all of them block calling this production-ready.
 | P1 HTTP+TLS | **PASS** | Live `GET /workspaces` over HTTPS (AWS-LC `tls.awslc` + `http.tls.Live` + `ClientFetch`, `allow_private_ips`), typed parse; stub test green. Note network path: hostname resolves to LAN address (the LAN address) from vulcan — private-IP opt-in required and works. |
 | P2 JSON | **PASS** | Live board payload → minimal typed structs (123 lists / 1,098 cards; unknown fields tolerated); `std.json.encode` of comment payload byte-exact. |
 | P3 Write path | **PASS** | Blood POST comment (201) + PATCH title (200) on disposable card; re-read verified. App-level write-back (re-read → increment → PATCH → comment) stub-tested and live-verified in the slice. |
-| P4 UI | **PASS with friction** | Window + countdown + Start/Pause/Reset render and respond (screenshot-verified). Must-haves present (countdown visible unfocused). Feature audit: **tray — absent** (no API found); **always-on-top — only via low-level `FloatingPanel`/`open_layer`, not `ui.app.run`**; **notifications — `ui.desktop` exists (macOS notifications per catalog), not wired in slice**; **sound — `audio`/`audio.sfx` packages exist, not wired**. Friction: requested 520×600 window opened near-fullscreen; title text clips under traffic lights (top padding). |
+| P4 UI | **PASS with friction** | Window + countdown + Start/Pause/Reset render and respond (screenshot-verified). Must-haves present (countdown visible unfocused). Feature audit: **tray — absent** (no API found); **always-on-top — only via low-level `FloatingPanel`/`open_layer`, not `ui.app.run`**; **notifications — `ui.desktop` exists (macOS notifications per catalog), not wired in slice**; **sound — `audio`/`audio.sfx` packages exist, not wired**. Friction: requested 520×600 window measured 2548×1398 — **Spaceman tiling** (`layout="dwindle"`, `float_new_windows=false`) expands every new window to fill the workspace; not a Blood geometry bug. Title text still clips under traffic lights (top padding). |
 | P5 Concurrency | **PASS** | Scoped `fork` HTTP (~255 ms) while main thread ticked at 50 ms: worst tick gap 51 ms (< 100 ms criterion). Structured concurrency + `try` in fork works as documented. |
 | P6 Persistence | **PASS** | Config file round-trips and is created **0600 by default** (`-rw-------`, mode 33152) — no chmod API needed for new files. Caveat: overwriting a pre-existing 0644 file keeps its mode; slice always creates fresh. SQLite (`sql.sqlite.Open`, WAL) log persists across runs (row ids 1→2). No chmod found in `std.sys.Fs` map. |
 | P7 Timer substrate | **PASS (partial)** | Monotonic clocks accurate: 20×100 ms sleeps measured 2017 ms by both `std.time.Timer` and `perf.now_ns`. Suspend itself **untested** (won't `pmset sleepnow` the always-on host from an agent); slice mitigates by deadline-based remaining-time computation (missed ticks can't drift it). `cmds.after` behavior across system sleep remains an open risk to close on a Tier-1/3 host where suspending is safe. |
@@ -126,8 +127,7 @@ slice doesn't repurpose them.
 **GO-WITH-CHANGES** for continued development as a personal macOS app
 (Tier 1). Changes needed before trusting it daily: masked key entry (or
 don't echo the stored key), notification/sound on completion
-(`ui.desktop`/`audio`), fork-based async writes (P5 pattern), window
-geometry/padding investigation, offline queue with dedup (already
+(`ui.desktop`/`audio`), fork-based async writes (P5 pattern), window padding under Spaceman, offline queue with dedup (already
 id-tagged comments), and a Blood pin-bump drill (`blood rewrite`).
 
 **NO-GO** for: production/distributed use (pre-alpha churn + unaudited
