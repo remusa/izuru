@@ -1,0 +1,54 @@
+name: release
+
+# Build the Blood app with the mise-pinned toolchain (mise.toml at repo
+# root pins github:anomalyco/blood) and publish a bare-binary tarball on
+# version tags. The Homebrew tap's update-casks job tracks these releases.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15 # Apple silicon; Blood macOS target needs Xcode CLT 16.3+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mise tools (Blood, pinned in mise.toml)
+        uses: jdx/mise-action@v2
+
+      - name: Toolchain sanity
+        run: |
+          sw_vers
+          xcodebuild -version || true
+          mise exec -- blood --version
+
+      - name: Build izuru (release)
+        working-directory: app
+        run: |
+          mise exec -- blood test
+          mise exec -- blood build --release app.izuru.main -o ../izuru
+
+      - name: Package tarball
+        run: |
+          tar -czf "izuru-${GITHUB_REF_NAME:-manual}-macos-arm64.tar.gz" izuru
+          shasum -a 256 izuru-*.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: izuru-macos-arm64
+          path: izuru-*.tar.gz
+
+      - name: Publish GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" izuru-*.tar.gz \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "izuru $GITHUB_REF_NAME" \
+            --generate-notes || gh release upload "$GITHUB_REF_NAME" izuru-*.tar.gz --clobber
