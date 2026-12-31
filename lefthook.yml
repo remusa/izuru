@@ -8,6 +8,6 @@
 # why the layouts (`script:` form, `use_stdin`) are load-bearing.
 
 remotes:
-  - git_url: ssh://forgejo@the LAN address/rms/estate-guards.git
+  - git_url: https://git.example.com/rms/estate-guards.git
     ref: v1
     configs: ["guards.yml"]
