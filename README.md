@@ -13,6 +13,8 @@ tiers (vulcan/ares → apollo → CachyOS/Omarchy), timebox, and the reference
 card formatting — lives in the homelab repo:
 `docs/plans/todoro-bloodlang-spike.md`.
 
+GitHub is canonical for this repo; forgejo `rms/izuru` is a private pull-mirror.
+
 ## Toolchain
 
 Blood is pinned per-repo via mise (GitHub release backend — the same
