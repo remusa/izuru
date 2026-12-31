@@ -4,6 +4,10 @@
 // never committed, never logged).
 namespace app.probes.p1
 
+pub fn base_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KAN_BASE_URL") ?? "https://kan.example.com/api/v1"
+}
+
 @derive(std.Json)
 pub struct WorkspaceRef {
     publicId: str
@@ -22,9 +26,9 @@ pub struct WorkspaceList {
     results: Vec<WorkspaceEntry>
 }
 
-pub fn fetch_workspaces(token: str) -> WorkspaceList needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+pub fn fetch_workspaces(token: str) -> WorkspaceList needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest
-        .get("https://kan.example.com/api/v1/workspaces")
+        .get("${base_url()}/workspaces")
         .with_bearer(token)?
     http.Client.execute(req)?.filter_status_ok()?.json<WorkspaceList>()?
 }
@@ -46,7 +50,7 @@ pub fn main() -> u8 fails { http.ClientError, http.InvalidHeader, std.sys.IoErro
 }
 
 test "fetch_workspaces parses a stubbed response" {
-    provide { http.Client.Stub(.empty()) } {
+    provide { std.sys.Env.Empty, http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_get("/api/v1/workspaces", 200, r#"{"results":[{"role":"admin","workspace":{"publicId":"ws0000000001","name":"Master","slug":"master"}}]}"#)
         let list = fetch_workspaces("kan_test")?
         assert list.results.len() == 1

@@ -4,6 +4,10 @@
 // frame latency). HTTP runs in a fork; ticks run on the calling thread.
 namespace app.probes.p5
 
+pub fn base_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KAN_BASE_URL") ?? "https://kan.example.com/api/v1"
+}
+
 @derive(std.Json)
 pub struct WorkspaceRef {
     publicId: str
@@ -22,8 +26,8 @@ pub struct WorkspaceList {
     results: Vec<WorkspaceEntry>
 }
 
-pub fn fetch_board_count(token: str) -> u64 needs { http.Client } fails { http.ClientError } {
-    let url = "https://kan.example.com/api/v1/workspaces"
+pub fn fetch_board_count(token: str) -> u64 needs { http.Client, std.sys.Env } fails { http.ClientError } {
+    let url = "${base_url()}/workspaces"
     let req = http.ClientRequest.get(url).with_bearer(token) ?? http.ClientRequest.get(url)
     let list = http.Client.execute(req)?.filter_status_ok()?.json<WorkspaceList>()?
     list.results.len()

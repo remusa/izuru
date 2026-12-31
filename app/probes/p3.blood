@@ -5,6 +5,10 @@
 // Pass criterion: comment visible in activities, new title on re-read GET.
 namespace app.probes.p3
 
+pub fn base_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KAN_BASE_URL") ?? "https://kan.example.com/api/v1"
+}
+
 @derive(std.Json)
 pub struct CommentPost {
     comment: str
@@ -37,34 +41,34 @@ pub struct Activities {
     results: Vec<Activity>
 }
 
-pub fn post_comment(card_id: str, token: str, text: str) -> u16 needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+pub fn post_comment(card_id: str, token: str, text: str) -> u16 needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest
-        .post("https://kan.example.com/api/v1/cards/$card_id/comments")
+        .post("${base_url()}/cards/$card_id/comments")
         .with_bearer(token)?
         .with_json(CommentPost { comment: text.clone() })
     let resp = http.Client.execute(req)?.filter_status_ok()?
     resp.status
 }
 
-pub fn patch_title(card_id: str, token: str, title: str) -> u16 needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+pub fn patch_title(card_id: str, token: str, title: str) -> u16 needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest
-        .patch("https://kan.example.com/api/v1/cards/$card_id")
+        .patch("${base_url()}/cards/$card_id")
         .with_bearer(token)?
         .with_json(TitlePatch { title: title.clone() })
     let resp = http.Client.execute(req)?.filter_status_ok()?
     resp.status
 }
 
-pub fn get_card(card_id: str, token: str) -> CardRef needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+pub fn get_card(card_id: str, token: str) -> CardRef needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest
-        .get("https://kan.example.com/api/v1/cards/$card_id")
+        .get("${base_url()}/cards/$card_id")
         .with_bearer(token)?
     http.Client.execute(req)?.filter_status_ok()?.json<CardRef>()?
 }
 
-pub fn get_activities(card_id: str, token: str) -> Activities needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+pub fn get_activities(card_id: str, token: str) -> Activities needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest
-        .get("https://kan.example.com/api/v1/cards/$card_id/activities?limit=10")
+        .get("${base_url()}/cards/$card_id/activities?limit=10")
         .with_bearer(token)?
     http.Client.execute(req)?.filter_status_ok()?.json<Activities>()?
 }

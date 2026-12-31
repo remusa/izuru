@@ -5,6 +5,10 @@
 // Pass criterion: live board parse succeeds; encoded payload is exact JSON.
 namespace app.probes.p2
 
+pub fn base_url() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KAN_BASE_URL") ?? "https://kan.example.com/api/v1"
+}
+
 @derive(std.Json)
 pub struct KanCardRef {
     publicId: str
@@ -34,9 +38,9 @@ pub fn encode_comment(text: str) -> str {
     std.json.encode(CommentPost { comment: text.clone() })
 }
 
-pub fn fetch_board(board_id: str, token: str) -> KanBoard needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+pub fn fetch_board(board_id: str, token: str) -> KanBoard needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest
-        .get("https://kan.example.com/api/v1/boards/$board_id")
+        .get("${base_url()}/boards/$board_id")
         .with_bearer(token)?
     http.Client.execute(req)?.filter_status_ok()?.json<KanBoard>()?
 }
