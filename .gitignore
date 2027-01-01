@@ -8,3 +8,4 @@ mise.local.toml
 # Logs and editor/OS cruft
 *.log
 .DS_Store
+dist/
