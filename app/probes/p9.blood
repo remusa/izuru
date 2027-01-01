@@ -1,0 +1,13 @@
+// P9 debug: fetch_board with the exact provide stack new izuru main uses.
+// Prints the typed error instead of swallowing it.
+namespace app.probes.p9
+
+pub fn main() -> u8 fails { std.sys.IoError, http.ClientError, http.InvalidHeader } {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }) } {
+        let token = std.sys.Env.var("KAN_API_TOKEN") ?? ""
+        let cfg = app.kan.Config { base_url: "https://kanban.popochas.net/api/v1", api_key: token, work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+        let b = app.kan.fetch_board(cfg, "fzz9wnkdbfq2")?
+        std.sys.Stdio.write_out("OK board=${b.name} lists=${b.lists.len()}\n")?
+        return 0
+    }
+}

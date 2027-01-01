@@ -42,6 +42,16 @@ pub enum Msg {
     OpenStats
     Back
     Tick
+    TogglePick
+    OpenNote
+    NoteEdited(str)
+    NoteSave
+    NoteCancel
+    PickUp
+    PickDown
+    PickEnter
+    KeyEscape
+    Quit
 }
 
 pub struct State {
@@ -61,6 +71,10 @@ pub struct State {
     base_text: str
     key_text: str
     stats_text: str
+    picking: bool
+    pick_ix: u64
+    note_editing: bool
+    note_text: str
 }
 
 pub fn now_ms() -> u64 {
@@ -152,13 +166,53 @@ fn initial_state() -> State needs { std.sys.Env, std.sys.Fs } {
         base_text: cfg.base_url.clone(),
         key_text: "",
         stats_text: "",
+        picking: false,
+        pick_ix: 0,
+        note_editing: false,
+        note_text: "",
     }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Win {
+    Bar
+}
+
+pub fn panel_size(s: State) -> (f32, f32) {
+    match s.screen {
+        SCR_TIMER => {
+            if s.picking { (380.0, 360.0) } else if s.note_editing { (380.0, 96.0) } else { (380.0, 76.0) }
+        }
+        _ => (520.0, 620.0)
+    }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    let (w, h) = panel_size(s)
+    sh.window_with(.Bar, "izuru", ui.app.WindowSpec {
+        kind: .FloatingPanel {
+            size: ui.Size { w, h }
+            origin: .Some(ui.app.Point { x: 1500.0, y: 1256.0 })
+            focus: .NonActivating
+        }
+    })
+    sh.on_quit(.Quit)
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {})
-    v.col("root", ui.Box { gap: 10.0, pad: ui.Insets { top: 28.0, bottom: 12.0, left: 16.0, right: 16.0 } }) { mut v =>
-        v.text("title", "🍅 izuru", st)
+    let badge_st = v.style(ui.Style { bg: .Some(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }), radius: 24.0, corners: ui.CornerShape.Circle })
+    let badge_text_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.16, g: 0.1, b: 0.1, a: 1.0 }) })
+    let mode_bg = match s.mode {
+        MODE_SHORT => ui.Color { r: 0.23, g: 0.42, b: 0.65, a: 1.0 }
+        MODE_LONG => ui.Color { r: 0.31, g: 0.49, b: 0.35, a: 1.0 }
+        _ => {
+            if s.session.started_ever { ui.Color { r: 0.69, g: 0.23, b: 0.18, a: 1.0 } } else { ui.Color { r: 0.18, g: 0.49, b: 0.42, a: 1.0 } }
+        }
+    }
+    let root_st = if s.screen == SCR_TIMER { v.style(ui.Style { bg: .Some(mode_bg) }) } else { st }
+    v.col("root", ui.Box { gap: 10.0, pad: ui.Insets { top: 28.0, bottom: 12.0, left: 16.0, right: 16.0 }, style: root_st }) { mut v =>
+        if s.screen != SCR_TIMER { v.text("title", "🍅 izuru", st) }
         match s.screen {
             SCR_CONFIG => {
                 v.text("cfg-help", "Kan base URL + API key (file ~/.config/izuru/config.txt, mode 0600; env KAN_API_TOKEN wins when set).", st)
@@ -173,40 +227,96 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
             SCR_BOARDS => {
                 v.text("boards-h", "Boards:", st)
-                for i in 0..s.boards.len() {
-                    v.button("board-$i", s.boards[i].name.clone(), Msg.PickBoard(i))
+                v.scroll("boards-scroll", ui.Box { h: .Fixed(460.0) }) { mut v =>
+                    for i in 0..s.boards.len() {
+                        v.button("board-$i", s.boards[i].name.clone(), Msg.PickBoard(i))
+                    }
                 }
                 v.button("cfg-back", "Config", Msg.Back)
             }
             SCR_LISTS => {
                 v.text("lists-h", "Lists on ${s.sel_board_name}:", st)
-                for i in 0..s.lists.len() {
-                    v.button("list-$i", "${s.lists[i].name} (${s.lists[i].cards.len()})", Msg.PickList(i))
+                v.scroll("lists-scroll", ui.Box { h: .Fixed(460.0) }) { mut v =>
+                    for i in 0..s.lists.len() {
+                        v.button("list-$i", "${s.lists[i].name} (${s.lists[i].cards.len()})", Msg.PickList(i))
+                    }
                 }
                 v.button("boards-back", "Boards", Msg.LoadBoards)
             }
             SCR_CARDS => {
                 v.text("cards-h", "Cards in ${s.lists[s.sel_list_ix].name}:", st)
-                for i in 0..s.lists[s.sel_list_ix].cards.len() {
-                    v.button("card-$i", s.lists[s.sel_list_ix].cards[i].title.clone(), Msg.PickCard(i))
+                v.scroll("cards-scroll", ui.Box { h: .Fixed(460.0) }) { mut v =>
+                    for i in 0..s.lists[s.sel_list_ix].cards.len() {
+                        v.button("card-$i", s.lists[s.sel_list_ix].cards[i].title.clone(), Msg.PickCard(i))
+                    }
                 }
                 v.button("lists-back", "Lists", Msg.Back)
             }
             SCR_TIMER => {
-                v.text("card", s.sel_card_title.clone(), st)
+                let base_ctx = if s.lists.len() > 0 { "${s.sel_board_name}: ${s.lists[s.sel_list_ix].name}" } else { s.sel_board_name.clone() }
+                let ctx_line = if s.status.contains("FAILED") || s.status.starts_with("🍅") || s.status.starts_with("Break") { s.status.clone() } else { base_ctx }
+                let remaining = app.timer.remaining_ms(s.session, now_ms())
+                let mins = if remaining < 60000 { remaining / 1000 } else { remaining / 60000 }
+                v.key(.Escape, ui.Mods {}, Msg.KeyEscape)
+                v.key(.Up, ui.Mods {}, Msg.PickUp)
+                v.key(.Down, ui.Mods {}, Msg.PickDown)
+                v.key(.Enter, ui.Mods {}, Msg.PickEnter)
+                v.row("bar", ui.Box { gap: 10.0 }) { mut v =>
+                    v.text("grip", "⋮⋮", st)
+                    v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("ctx", ctx_line.clone(), st)
+                        if s.note_editing {
+                            v.field("note", "Note", s.note_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.NoteEdited(t) })
+                        } else if s.sel_card_title.is_empty() {
+                            v.text("title", "No task selected", st)
+                        } else {
+                            v.text_box("title", s.sel_card_title.clone(), ui.Sizing.Fixed(150.0), ui.Sizing.Fixed(20.0), st)
+                        }
+                    }
+                    v.col("badge", ui.Box { w: .Fixed(52.0), h: .Fixed(36.0), pad: ui.Insets { top: 8.0, bottom: 8.0, left: 14.0, right: 14.0 }, style: badge_st }) { mut v =>
+                        v.text("mins", "$mins", badge_text_st)
+                    }
+                    if s.session.running {
+                        v.button("pause-b", "❚❚", Msg.PauseTimer)
+                    } else {
+                        v.button("start-b", "▶", Msg.StartTimer)
+                    }
+                    v.button("note-b", "✎", Msg.OpenNote)
+                    v.button("expand-b", if s.picking { "▾" } else { "▸" }, Msg.TogglePick)
+                }
+                if s.picking {
+                    v.text("picker-h", "Pick a task", st)
+                    v.scroll("picker-scroll", ui.Box { h: .Fixed(150.0) }) { mut v =>
+                        for i in 0..s.lists[s.sel_list_ix].cards.len() {
+                            let marker = if i == s.pick_ix { "▶ " } else { "" }
+                            v.button("pick-$i", "$marker${s.lists[s.sel_list_ix].cards[i].title}", Msg.PickCard(i))
+                        }
+                    }
+                    v.row("picker-btns", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button("switch-board", "Switch board", Msg.Back)
+                        v.button("switch-list", "Switch list", Msg.KeyEscape)
+                    }
+                }
+                if s.note_editing {
+                    v.row("note-btns", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button("note-save", "Save note", Msg.NoteSave)
+                        v.button("note-cancel", "Cancel", Msg.NoteCancel)
+                    }
+                }
+                if s.picking {
+                    v.row("timer-btns", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button("start", "Start", Msg.StartTimer)
+                        v.button("pause", "Pause", Msg.PauseTimer)
+                        v.button("resume", "Resume", Msg.ResumeTimer)
+                        v.button("void", "Void", Msg.VoidTimer)
+                    }
+                    v.row("timer-btns2", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button("done", "Mark done", Msg.MarkDone)
+                        v.button("stats", "Stats", Msg.OpenStats)
+                        v.button("back", "Back", Msg.Back)
+                    }
+                }
                 v.text("mode", mode_label(s.mode), st)
-                v.text("clock", fmt_clock(app.timer.remaining_ms(s.session, now_ms())), st)
-                v.row("timer-btns", ui.Box { gap: 8.0 }) { mut v =>
-                    v.button("start", "Start", Msg.StartTimer)
-                    v.button("pause", "Pause", Msg.PauseTimer)
-                    v.button("resume", "Resume", Msg.ResumeTimer)
-                    v.button("void", "Void", Msg.VoidTimer)
-                }
-                v.row("timer-btns2", ui.Box { gap: 8.0 }) { mut v =>
-                    v.button("done", "Mark done", Msg.MarkDone)
-                    v.button("stats", "Stats", Msg.OpenStats)
-                    v.button("back", "Back", Msg.Back)
-                }
             }
             SCR_STATS => {
                 v.text("stats", s.stats_text.clone(), st)
@@ -260,7 +370,10 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
     provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }), sql.sqlite.Open("$dir/izuru.db", .{}) } {
         let _made = std.sys.Fs.make_dir_all(dir) ?? ()
         let _schema = sql.exec_script("CREATE TABLE IF NOT EXISTS pomodoros(id INTEGER PRIMARY KEY, card_id TEXT NOT NULL, credited_eighths INTEGER NOT NULL, finished_at_secs INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0)") ?? ()
-        ui.app.run("izuru", 520.0, 600.0, initial_state(), draw, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        let state = initial_state()
+        while r.next(mut state, shell, { (_w: Win, s: State, mut v: ui.View<Msg>) -> () => draw(s, mut v) }, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
             match move msg {
                 Msg.BaseEdited(t) => { s.base_text = t }
                 Msg.KeyEdited(t) => { s.key_text = t }
@@ -318,6 +431,8 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                     s.session = app.timer.new(s.cfg.work_secs)
                     s.completed_run = 0
                     s.screen = SCR_TIMER
+                    s.picking = false
+                    s.note_editing = false
                     s.status = "Card selected. Press Start."
                 }
                 Msg.StartTimer => {
@@ -392,10 +507,87 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                         }
                     }
                 }
+                Msg.TogglePick => {
+                    if s.picking {
+                        s.picking = false
+                    } else if s.lists.len() == 0 {
+                        s.status = "Pick a board and list first (Load boards)."
+                        s.screen = SCR_BOARDS
+                    } else {
+                        s.picking = true
+                        s.pick_ix = 0
+                    }
+                }
+                Msg.OpenNote => {
+                    if s.sel_card_id.is_empty() {
+                        s.status = "Select a card before adding a note."
+                    } else {
+                        s.note_editing = true
+                        s.note_text = ""
+                    }
+                }
+                Msg.NoteEdited(t) => { s.note_text = t }
+                Msg.NoteCancel => {
+                    s.note_editing = false
+                    s.note_text = ""
+                }
+                Msg.NoteSave => {
+                    if !s.note_text.trim().is_empty() {
+                        let note = s.note_text.trim().clone()
+                        let st = try { app.kan.post_comment(s.cfg.clone(), s.sel_card_id.clone(), note)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => 0 }
+                        s.status = if st == 201 { "Note saved to Kan." } else { "Note save FAILED." }
+                    }
+                    s.note_editing = false
+                    s.note_text = ""
+                }
+                Msg.PickUp => {
+                    if s.picking && s.pick_ix > 0 { s.pick_ix = s.pick_ix - 1 }
+                }
+                Msg.PickDown => {
+                    if s.picking && s.pick_ix + 1 < s.lists[s.sel_list_ix].cards.len() { s.pick_ix = s.pick_ix + 1 }
+                }
+                Msg.PickEnter => {
+                    if s.note_editing {
+                        if !s.note_text.trim().is_empty() {
+                            let note = s.note_text.trim().clone()
+                            let st = try { app.kan.post_comment(s.cfg.clone(), s.sel_card_id.clone(), note)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => 0 }
+                            s.status = if st == 201 { "Note saved to Kan." } else { "Note save FAILED." }
+                        }
+                        s.note_editing = false
+                        s.note_text = ""
+                    } else if s.picking {
+                        let ix = s.pick_ix
+                        s.sel_card_id = s.lists[s.sel_list_ix].cards[ix].publicId.clone()
+                        s.sel_card_title = s.lists[s.sel_list_ix].cards[ix].title.clone()
+                        s.mode = MODE_WORK
+                        s.session = app.timer.new(s.cfg.work_secs)
+                        s.completed_run = 0
+                        s.picking = false
+                        s.note_editing = false
+                        s.status = "Card selected. Press Start."
+                    }
+                }
+                Msg.KeyEscape => {
+                    if s.note_editing {
+                        s.note_editing = false
+                        s.note_text = ""
+                    } else if s.picking {
+                        s.picking = false
+                    } else {
+                        match s.screen {
+                            SCR_CARDS => { s.screen = SCR_LISTS }
+                            SCR_TIMER => { s.screen = SCR_CARDS }
+                            SCR_STATS => { s.screen = SCR_TIMER }
+                            _ => { s.screen = SCR_CONFIG }
+                        }
+                    }
+                }
+                Msg.Quit => { cmds.quit() }
             }
             if s.session.running {
                 cmds.after(std.time.millis(250), Msg.Tick)
             }
-        })
+        }) {}
+        return 0
     }
 }
