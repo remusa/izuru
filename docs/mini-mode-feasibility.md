@@ -33,3 +33,20 @@ good for a bar; note entry may want `.Activating` focus variant.
 4. Drag via low-level loop only if (1)–(3) prove the bar daily-usable;
    otherwise fixed origin is acceptable for a spike.
 5. Dashboard window last (canvas weekly chart from the SQLite log).
+
+## App bundle follow-up (2026-12-31, P9)
+
+`scripts/make-app.sh` packages Izuru.app (ad-hoc signed). Findings:
+
+- Bundle binary launched directly works fully (Kan fetch, UI).
+- Bundle launched via LaunchServices (`open`, i.e. Dock/Finder) renders
+  UI and reads config, but Kan fetches fail ("Could not load workspaces")
+  reproducibly (3/3), while direct exec with minimal env/cwd works (3/3).
+  Env token, file key, cwd and HOME all ruled out as causes. Suspect
+  LaunchServices-context networking in Blood's client (unresolved).
+- Notifications therefore remain unverified end-to-end: bare binary
+  reports "(notification failed)", bundle can't be reached via Dock
+  until the LaunchServices fetch issue is understood.
+
+Do not switch the Homebrew cask to an `app` artifact until the
+LaunchServices fetch failure is root-caused.
