@@ -54,6 +54,8 @@ pub enum Msg {
     Quit
     BoardQuery(str)
     CardQuery(str)
+    SetTheme(str)
+    PollTheme
 }
 
 pub struct State {
@@ -78,6 +80,7 @@ pub struct State {
     stats_text: str
     picking: bool
     pick_ix: u64
+    system_dark: bool
     note_editing: bool
     note_text: str
 }
@@ -122,7 +125,7 @@ fn config_path() -> str needs { std.sys.Env } {
 
 pub fn load_config() -> app.kan.Config needs { std.sys.Env, std.sys.Fs } {
     let path = config_path()
-    let cfg = app.kan.Config { base_url: app.kan.default_base_url(), api_key: "", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+    let cfg = app.kan.Config { base_url: app.kan.default_base_url(), api_key: "", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200, theme_pref: "system" }
     if std.sys.Fs.exists(path) ?? false {
         let text = std.sys.Fs.read_text(path) ?? ""
         cfg = app.kan.parse_config(text)
@@ -176,6 +179,7 @@ fn initial_state() -> State needs { std.sys.Env, std.sys.Fs } {
         stats_text: "",
         picking: false,
         pick_ix: 0,
+        system_dark: true,
         note_editing: false,
         note_text: "",
     }
@@ -195,6 +199,22 @@ pub fn panel_size(s: State) -> (f32, f32) {
     }
 }
 
+pub fn resolved_theme(s: State) -> ui.tokens.Theme {
+    match s.cfg.theme_pref {
+        "light" => ui.tokens.Theme.Light
+        "dark" => ui.tokens.Theme.Dark
+        _ => {
+            if s.system_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+        }
+    }
+}
+
+pub fn system_is_dark() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command { args: ["read", "-g", "AppleInterfaceStyle"], ..std.sys.command("/usr/bin/defaults") }
+    let out = try { std.sys.Process.run(cmd)? } catch { _ => return true }
+    out.stdout.contains("Dark")
+}
+
 fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     let (w, h) = panel_size(s)
     sh.window_with(.Bar, "izuru", ui.app.WindowSpec {
@@ -203,7 +223,11 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
             origin: .Some(ui.app.Point { x: 1500.0, y: 1256.0 })
             focus: if s.screen == SCR_TIMER && !s.picking && !s.note_editing { .NonActivating } else { .Activating }
         }
+        theme: resolved_theme(s)
     })
+    if s.cfg.theme_pref == "system" {
+        sh.every("theme-poll", std.time.seconds(5), .PollTheme)
+    }
     sh.on_quit(.Quit)
 }
 
@@ -227,6 +251,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style {})
     let badge_st = v.style(ui.Style { bg: .Some(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }), radius: 24.0, corners: ui.CornerShape.Circle })
     let badge_text_st = v.style(ui.Style { color: .Some(ui.Color { r: 0.16, g: 0.1, b: 0.1, a: 1.0 }) })
+    let bar_text_st = v.style(ui.Style { color: .Some(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) })
     let mode_bg = match s.mode {
         MODE_SHORT => ui.Color { r: 0.23, g: 0.42, b: 0.65, a: 1.0 }
         MODE_LONG => ui.Color { r: 0.31, g: 0.49, b: 0.35, a: 1.0 }
@@ -247,6 +272,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.button("save", "Save", Msg.SaveConfig)
                     v.button("reload", "Reload file", Msg.ReloadConfig)
                     v.button("boards", "Load boards", Msg.LoadBoards)
+                }
+                v.text("theme-h", "Theme: ${s.cfg.theme_pref} (system follows macOS appearance)", st)
+                v.row("theme-btns", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("theme-system", "System", Msg.SetTheme("system".clone()))
+                    v.button("theme-light", "Light", Msg.SetTheme("light".clone()))
+                    v.button("theme-dark", "Dark", Msg.SetTheme("dark".clone()))
                 }
             }
             SCR_BOARDS => {
@@ -292,13 +323,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 v.row("bar", ui.Box { gap: 10.0 }) { mut v =>
                     v.text("grip", "⋮⋮", st)
                     v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text("ctx", ctx_line.clone(), st)
+                        v.text("ctx", ctx_line.clone(), bar_text_st)
                         if s.note_editing {
                             v.field("note", "Note", s.note_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.NoteEdited(t) })
                         } else if s.sel_card_title.is_empty() {
-                            v.text("title", "No task selected", st)
+                            v.text("title", "No task selected", bar_text_st)
                         } else {
-                            v.text_box("title", s.sel_card_title.clone(), ui.Sizing.Fixed(150.0), ui.Sizing.Fixed(20.0), st)
+                            v.text_box("title", s.sel_card_title.clone(), ui.Sizing.Fixed(150.0), ui.Sizing.Fixed(20.0), bar_text_st)
                         }
                     }
                     v.col("badge", ui.Box { w: .Fixed(52.0), h: .Fixed(36.0), pad: ui.Insets { top: 8.0, bottom: 8.0, left: 14.0, right: 14.0 }, style: badge_st }) { mut v =>
@@ -347,7 +378,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         v.button("back", "Back", Msg.Back)
                     }
                 }
-                v.text("mode", mode_label(s.mode), st)
+                v.text("mode", mode_label(s.mode), bar_text_st)
             }
             SCR_STATS => {
                 v.text("stats", s.stats_text.clone(), st)
@@ -657,6 +688,14 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                         s.note_editing = false
                         s.status = "Card selected. Press Start."
                     }
+                }
+                Msg.SetTheme(t) => {
+                    s.cfg.theme_pref = t.clone()
+                    save_config_file(s.cfg.clone())
+                    s.status = "Theme: $t saved."
+                }
+                Msg.PollTheme => {
+                    s.system_dark = system_is_dark()
                 }
                 Msg.BoardQuery(t) => { s.board_query = t }
                 Msg.CardQuery(t) => { s.card_query = t; s.pick_ix = 0 }

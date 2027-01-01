@@ -10,6 +10,7 @@ pub struct Config {
     work_secs: u64
     short_break_secs: u64
     long_break_secs: u64
+    theme_pref: str
 }
 
 pub fn default_base_url() -> str {
@@ -17,11 +18,11 @@ pub fn default_base_url() -> str {
 }
 
 pub fn render_config(c: Config) -> str {
-    "base_url=${c.base_url}\napi_key=${c.api_key}\nwork_secs=${c.work_secs}\nshort_break_secs=${c.short_break_secs}\nlong_break_secs=${c.long_break_secs}\n"
+    "base_url=${c.base_url}\napi_key=${c.api_key}\nwork_secs=${c.work_secs}\nshort_break_secs=${c.short_break_secs}\nlong_break_secs=${c.long_break_secs}\ntheme=${c.theme_pref}\n"
 }
 
 pub fn parse_config(text: str) -> Config {
-    let out = Config { base_url: default_base_url(), api_key: "", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+    let out = Config { base_url: default_base_url(), api_key: "", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200, theme_pref: "system" }
     for line in text.lines() {
         let parts = line.split("=")
         if parts.len() == 2 {
@@ -32,6 +33,7 @@ pub fn parse_config(text: str) -> Config {
                 "work_secs" => { out.work_secs = std.num.parse_u64(v) ?? out.work_secs }
                 "short_break_secs" => { out.short_break_secs = std.num.parse_u64(v) ?? out.short_break_secs }
                 "long_break_secs" => { out.long_break_secs = std.num.parse_u64(v) ?? out.long_break_secs }
+                "theme" => { out.theme_pref = v.clone() }
                 _ => {}
             }
         }
@@ -251,11 +253,12 @@ pub fn write_back(c: Config, card_id: str, credit_eighths: u64, comment: str) ->
 }
 
 test "config round-trips" {
-    let c = Config { base_url: "https://example.test/api/v1", api_key: "kan_x", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+    let c = Config { base_url: "https://example.test/api/v1", api_key: "kan_x", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200, theme_pref: "system" }
     let back = parse_config(render_config(c))
     assert back.base_url == "https://example.test/api/v1"
     assert back.api_key == "kan_x"
     assert back.work_secs == 1500
+    assert back.theme_pref == "system"
 }
 
 test "write_back patches title then comments" {
@@ -263,7 +266,7 @@ test "write_back patches title then comments" {
         http.ClientStubCtrl.on_get("/api/v1/cards/card00000001", 200, r#"{"publicId":"card00000001","title":"2¾ 🍅 A Tour of Something","extra":1}"#)
         http.ClientStubCtrl.on_patch("/api/v1/cards/card00000001", 200, "{}")
         http.ClientStubCtrl.on_post("/api/v1/cards/card00000001/comments", 201, "{}")
-        let c = Config { base_url: "https://kan.example.com/api/v1", api_key: "kan_test", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200 }
+        let c = Config { base_url: "https://kan.example.com/api/v1", api_key: "kan_test", work_secs: 1500, short_break_secs: 300, long_break_secs: 1200, theme_pref: "system" }
         let title = write_back(c, "card00000001", 8, "🍅 Pomodoro complete — 25m")?
         assert title == "3¾ 🍅 A Tour of Something"
     }

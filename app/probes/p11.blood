@@ -1,0 +1,73 @@
+// P11 spike: live theme switching + system appearance polling.
+// Questions: (1) does re-declaring WindowSpec.theme per shell pass switch a
+// running Runner window Dark<->Light? (2) can we cheaply poll macOS
+// appearance via `/usr/bin/defaults read -g AppleInterfaceStyle`?
+namespace app.probes.p11
+
+@derive(Copy, Eq, Show)
+pub enum Win {
+    Main
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    ToggleTheme
+    PollSystem
+    Quit
+}
+
+pub struct St {
+    dark: bool
+    system_dark: bool
+    polls: u64
+    last_poll_ok: bool
+}
+
+fn shell(s: St, mut sh: ui.app.Shell<Win, Msg>) {
+    let theme = if s.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    sh.window_with(.Main, "izuru-theme-probe", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 420.0, h: 220.0 } }
+        theme
+    })
+    sh.on_quit(.Quit)
+}
+
+fn draw(_w: Win, s: St, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {})
+    v.col("root", ui.Box { gap: 10.0, pad: ui.Insets { top: 16.0, bottom: 12.0, left: 16.0, right: 16.0 } }) { mut v =>
+        v.text("cur", "theme: ${if s.dark { "Dark" } else { "Light" }}", st)
+        v.text("sys", "system: ${if s.system_dark { "Dark" } else { "Light" }} (polls=${s.polls} ok=${s.last_poll_ok})", st)
+        v.button("toggle", "Toggle theme", Msg.ToggleTheme)
+        v.button("quit", "Quit", Msg.Quit)
+    }
+}
+
+pub fn system_is_dark() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command { args: ["read", "-g", "AppleInterfaceStyle"], ..std.sys.command("/usr/bin/defaults") }
+    let out = try { std.sys.Process.run(cmd)? } catch { _ => return true }
+    out.stdout.contains("Dark")
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        let state = St { dark: true, system_dark: true, polls: 0, last_poll_ok: false }
+        while r.next(mut state, shell, draw, { (mut s: St, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
+            match move msg {
+                Msg.ToggleTheme => {
+                    s.dark = !s.dark
+                    cmds.after(std.time.millis(500), Msg.PollSystem)
+                }
+                Msg.PollSystem => {
+                    s.system_dark = system_is_dark()
+                    s.polls = s.polls + 1
+                    s.last_poll_ok = true
+                    cmds.after(std.time.seconds(2), Msg.PollSystem)
+                }
+                Msg.Quit => { cmds.quit() }
+            }
+        }) {}
+        return 0
+    }
+}
