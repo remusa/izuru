@@ -344,6 +344,59 @@ fn notify_done(title: str, body: str) -> bool needs { ui.desktop.Host } {
     } catch { _ => false }
 }
 
+@derive(sql.Row, Eq)
+pub struct RetryRow {
+    id: i64
+    card_id: str
+    credited_eighths: i64
+}
+
+@derive(Eq)
+pub struct CreditGroup {
+    card_id: str
+    eighths: u64
+}
+
+// Collapse unsynced rows into one write-back per card (insertion order).
+pub fn group_credits(rows: Vec<RetryRow>) -> Vec<CreditGroup> {
+    let groups: Vec<CreditGroup> = []
+    for r in rows {
+        let found = false
+        for g in groups {
+            if g.card_id == r.card_id {
+                found = true
+            }
+        }
+        if found {
+            for g in mut groups {
+                if g.card_id == r.card_id {
+                    g.eighths = g.eighths + r.credited_eighths.to_u64()
+                }
+            }
+        } else {
+            groups.push(CreditGroup { card_id: r.card_id.clone(), eighths: r.credited_eighths.to_u64() })
+        }
+    }
+    groups
+}
+
+// Replay unsynced local log rows into Kan at startup. Per card: one
+// write_back with the summed credit, then mark its rows synced. Failures
+// stay unsynced for the next launch. Returns number of cards synced.
+pub fn retry_unsynced(cfg: app.kan.Config) -> u64 needs { sql.Db, http.Client } {
+    let rows = try { sql.query_as<RetryRow>("SELECT id, card_id, credited_eighths FROM pomodoros WHERE synced = 0 ORDER BY id", [])? } catch { _ => Vec<RetryRow>.new() }
+    let synced_cards: u64 = 0
+    for g in group_credits(rows) {
+        let comment = "🍅 Offline sync — credit +${app.counter.format_amount(g.eighths)} <!-- izuru:retry:${g.card_id} -->"
+        let written = try { app.kan.write_back(cfg.clone(), g.card_id.clone(), g.eighths, comment)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => "" }
+        if !written.is_empty() {
+            let _upd = try { sql.exec("UPDATE pomodoros SET synced = 1 WHERE card_id = ? AND synced = 0", [sql.text(g.card_id.clone())])?; true } catch { _ => false }
+            synced_cards = synced_cards + 1
+        }
+    }
+    synced_cards
+}
+
 fn log_pomodoro(card_id: str, eighths: u64, synced: bool) -> bool needs { sql.Db, std.sys.Clock } {
     let flag: i64 = if synced { 1 } else { 0 }
     try {
@@ -370,6 +423,10 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
     provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, http.DnsLookup, crypto.awslc.Sys, tls.awslc.Sys, crypto.awslc.Live, tls.awslc.Live, http.tls.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: false, allow_private_ips: true }), sql.sqlite.Open("$dir/izuru.db", .{}) } {
         let _made = std.sys.Fs.make_dir_all(dir) ?? ()
         let _schema = sql.exec_script("CREATE TABLE IF NOT EXISTS pomodoros(id INTEGER PRIMARY KEY, card_id TEXT NOT NULL, credited_eighths INTEGER NOT NULL, finished_at_secs INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0)") ?? ()
+        let start_cfg = load_config()
+        if !start_cfg.api_key.is_empty() {
+            let _retried = retry_unsynced(start_cfg)
+        }
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         let state = initial_state()
@@ -590,4 +647,16 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
         }) {}
         return 0
     }
+}
+
+test "group_credits sums per card in insertion order" {
+    let rows = [
+        RetryRow { id: 1, card_id: "a".clone(), credited_eighths: 8 },
+        RetryRow { id: 2, card_id: "b".clone(), credited_eighths: 4 },
+        RetryRow { id: 3, card_id: "a".clone(), credited_eighths: 2 },
+    ]
+    assert group_credits(rows.to_vec()) == [
+        CreditGroup { card_id: "a".clone(), eighths: 10 },
+        CreditGroup { card_id: "b".clone(), eighths: 4 },
+    ]
 }

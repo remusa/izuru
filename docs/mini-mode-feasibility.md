@@ -50,3 +50,22 @@ good for a bar; note entry may want `.Activating` focus variant.
 
 Do not switch the Homebrew cask to an `app` artifact until the
 LaunchServices fetch failure is root-caused.
+
+## Async writes (attempted 2027-01-01, blocked by design)
+
+Goal: move Kan fetches/write-back off the UI thread (P5 proved fork+HTTP
+works in a CLI main). In the Runner update closure it does not compile:
+`fork` returns a linear `Task` that must be consumed in the same
+function/scope, and the handler returns per message — a cross-message
+detached task would have to live in State, which must be `Storable`
+(linear Task is not). Shared-cell capture by the inline closure *does*
+compile (`cell.share()` inside the fork, `with_mutex` polling), so the
+remaining obstacle is purely task lifetime. Options if revisited:
+(a) spawn a detached worker subcommand process and poll SQLite on Tick
+(works but heavyweight; exe path in bundle needs care); (b) restructure
+the app loop into one long-lived scope where the handler is a named fn
+joining forks per message (still blocks the handler, just on a worker
+thread — the UI thread is freed only if the handler itself returns,
+which joining prevents). Current synchronous writes (~250 ms on
+navigation/completion against a deadline-based timer) are accepted for
+the spike.
