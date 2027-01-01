@@ -23,6 +23,12 @@ mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/izuru"
 chmod +x "$app/Contents/MacOS/izuru"
 
+mkdir -p "$app/Contents/Resources"
+icon_src="$(cd "$(dirname "$0")/.." && pwd)/assets/Izuru.icns"
+if [ -f "$icon_src" ]; then
+  cp "$icon_src" "$app/Contents/Resources/Izuru.icns"
+fi
+
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +40,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>Izuru</string>
     <key>CFBundleExecutable</key>
     <string>izuru</string>
+    <key>CFBundleIconFile</key>
+    <string>Izuru</string>
     <key>CFBundleIdentifier</key>
     <string>dev.remusa.izuru</string>
     <key>CFBundleName</key>
