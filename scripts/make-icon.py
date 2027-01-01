@@ -23,9 +23,9 @@ def draw_icon(size: int) -> Image.Image:
     s = size / 144.0  # design units are the foundry 144px grid
 
     # dark plate, full bleed
-    d.rounded_rectangle([0, 0, size, size], radius=18 * s, fill=INK)
+    d.rounded_rectangle([0, 0, size, size], radius=54 * s, fill=INK)
     # inset pastel tile
-    d.rounded_rectangle([15 * s, 15 * s, 129 * s, 129 * s], radius=24 * s, fill=PASTEL)
+    d.rounded_rectangle([15 * s, 15 * s, 129 * s, 129 * s], radius=64 * s, fill=PASTEL)
 
     # tomato glyph in ink: body circle + calyx star + stem.
     # Glyph box roughly centred in the tile, cf. foundry glyph scaling.
