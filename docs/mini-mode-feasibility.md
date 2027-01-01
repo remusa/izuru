@@ -40,13 +40,14 @@ good for a bar; note entry may want `.Activating` focus variant.
 
 - Bundle binary launched directly works fully (Kan fetch, UI).
 - Bundle launched via LaunchServices (`open`, i.e. Dock/Finder) renders
-  UI and reads config, but Kan fetches fail ("Could not load workspaces")
-  reproducibly (3/3), while direct exec with minimal env/cwd works (3/3).
-  Env token, file key, cwd and HOME all ruled out as causes. Suspect
-  LaunchServices-context networking in Blood's client (unresolved).
-- Notifications therefore remain unverified end-to-end: bare binary
-  reports "(notification failed)", bundle can't be reached via Dock
-  until the LaunchServices fetch issue is understood.
+  UI and reads config, but Kan fetches take ~10-40s (vs <1s direct exec)
+  — early tests with 3s waits misread this as failure. Env token, file
+  key, cwd, HOME and translocation all ruled out; likely system-resolver
+  path latency for LaunchServices apps. Functional but sluggish; direct
+  exec remains the fast path until understood.
+- Notifications remain unverified end-to-end: bare binary reports
+  "(notification failed)"; bundle completion flow takes the slow-fetch
+  path plus a full card-selection walk, not yet driven to completion.
 
 Do not switch the Homebrew cask to an `app` artifact until the
 LaunchServices fetch failure is root-caused.
