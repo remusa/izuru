@@ -23,23 +23,25 @@ def draw_icon(size: int) -> Image.Image:
     s = size / 144.0  # design units are the foundry 144px grid
 
     # dark plate, full bleed
-    d.rounded_rectangle([0, 0, size, size], radius=54 * s, fill=INK)
+    d.rounded_rectangle([0, 0, size, size], radius=36 * s, fill=INK)
     # inset pastel tile
-    d.rounded_rectangle([15 * s, 15 * s, 129 * s, 129 * s], radius=64 * s, fill=PASTEL)
+    d.rounded_rectangle([15 * s, 15 * s, 129 * s, 129 * s], radius=42 * s, fill=PASTEL)
 
-    # tomato glyph in ink: body circle + calyx star + stem.
-    # Glyph box roughly centred in the tile, cf. foundry glyph scaling.
-    cx, cy = 72 * s, 78 * s
-    r = 34 * s
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=INK)
-    # calyx star (10-point, flattened vertically like the foundry glyphs' fit)
-    pts = []
-    for i in range(10):
-        ang = math.pi / 2 + i * math.pi / 5
-        rad = (31 if i % 2 == 0 else 14) * s
-        pts.append((cx + rad * math.cos(ang), (cy - r * 0.94) + rad * math.sin(ang) * 0.55))
-    d.polygon(pts, fill=INK)
-    d.rectangle([cx - 2.2 * s, cy - r - 13 * s, cx + 2.2 * s, cy - r + 3 * s], fill=INK)
+    # tomato glyph in ink: emoji-like smooth silhouette — wider-than-tall
+    # body, scalloped calyx made of overlapping bumps (no sharp star spikes).
+    cx, cy = 72 * s, 80 * s
+    rx, ry = 36 * s, 31 * s
+    d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=INK)
+    # calyx bumps along the top arc
+    import math as _m
+    for deg in (-68, -34, 0, 34, 68):
+        a = math.radians(deg)
+        bx = cx + (rx - 4 * s) * math.sin(a)
+        by = cy - (ry - 2 * s) * math.cos(a) + 4 * s
+        br = 10.5 * s
+        d.ellipse([bx - br, by - br * 0.72, bx + br, by + br * 0.72], fill=INK)
+    # stem: short rounded bar
+    d.rounded_rectangle([cx - 3 * s, cy - ry - 14 * s, cx + 3 * s, cy - ry + 4 * s], radius=3 * s, fill=INK)
     return img
 
 
