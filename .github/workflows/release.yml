@@ -33,9 +33,10 @@ jobs:
           mise exec -- blood test
           mise exec -- blood build --release app.izuru.main -o ../izuru
 
-      - name: Package tarball
+      - name: Package app bundle
         run: |
-          tar -czf "izuru-${GITHUB_REF_NAME:-manual}-macos-arm64.tar.gz" izuru
+          bash scripts/make-app.sh izuru "${GITHUB_REF_NAME#v}" bundle-out
+          tar -czf "izuru-${GITHUB_REF_NAME:-manual}-macos-arm64.tar.gz" -C bundle-out Izuru.app
           shasum -a 256 izuru-*.tar.gz
 
       - uses: actions/upload-artifact@v4
