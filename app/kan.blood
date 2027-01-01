@@ -154,6 +154,94 @@ pub fn move_card(c: Config, card_id: str, list_id: str) -> u16 needs { http.Clie
 // Completion write-back: re-read the card (never clobber a manual edit made
 // during the session), apply the credit to its current title, PATCH it,
 // then post the log comment. Returns the new title.
+pub const BOARDS_TTL_SECS: i64 = 900
+pub const BOARD_TTL_SECS: i64 = 300
+
+@derive(std.Json)
+pub struct CachedBoards {
+    fetched_at_secs: i64
+    workspace_id: str
+    boards: Vec<BoardRef>
+}
+
+@derive(std.Json)
+pub struct CachedBoard {
+    fetched_at_secs: i64
+    board: KanBoard
+}
+
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "$home/.config/izuru/cache"
+}
+
+pub fn boards_cache_path(ws_id: str) -> str needs { std.sys.Env } {
+    "${cache_dir()}/boards-$ws_id.json"
+}
+
+pub fn board_cache_path(board_id: str) -> str needs { std.sys.Env } {
+    "${cache_dir()}/board-$board_id.json"
+}
+
+fn fresh(fetched_at: i64, now: i64, ttl: i64) -> bool {
+    now - fetched_at < ttl
+}
+
+pub fn load_cached_boards(ws_id: str, now: i64) -> Option<Vec<BoardRef>> needs { std.sys.Env, std.sys.Fs } {
+    let path = boards_cache_path(ws_id)
+    if !(std.sys.Fs.exists(path) ?? false) { return Option.None }
+    let text = std.sys.Fs.read_text(path) ?? return Option.None
+    let cached: CachedBoards = std.json.decode(text) ?? return Option.None
+    if cached.workspace_id != ws_id { return Option.None }
+    if !fresh(cached.fetched_at_secs, now, BOARDS_TTL_SECS) { return Option.None }
+    Option.Some(cached.boards)
+}
+
+pub fn load_cached_board(board_id: str, now: i64) -> Option<KanBoard> needs { std.sys.Env, std.sys.Fs } {
+    let path = board_cache_path(board_id)
+    if !(std.sys.Fs.exists(path) ?? false) { return Option.None }
+    let text = std.sys.Fs.read_text(path) ?? return Option.None
+    let cached: CachedBoard = std.json.decode(text) ?? return Option.None
+    if cached.board.publicId != board_id { return Option.None }
+    if !fresh(cached.fetched_at_secs, now, BOARD_TTL_SECS) { return Option.None }
+    Option.Some(cached.board)
+}
+
+pub fn store_boards(ws_id: str, boards: Vec<BoardRef>, now: i64) needs { std.sys.Env, std.sys.Fs } {
+    let _made = std.sys.Fs.make_dir_all(cache_dir()) ?? ()
+    let body = std.json.encode(CachedBoards { fetched_at_secs: now, workspace_id: ws_id.clone(), boards: boards.clone() })
+    let _w = std.sys.Fs.write_atomic(boards_cache_path(ws_id), body) ?? ()
+}
+
+pub fn store_board(board: KanBoard, now: i64) needs { std.sys.Env, std.sys.Fs } {
+    let _made = std.sys.Fs.make_dir_all(cache_dir()) ?? ()
+    let body = std.json.encode(CachedBoard { fetched_at_secs: now, board: board.clone() })
+    let _w = std.sys.Fs.write_atomic(board_cache_path(board.publicId.clone()), body) ?? ()
+}
+
+pub fn invalidate_board(board_id: str) needs { std.sys.Env, std.sys.Fs } {
+    if board_id.is_empty() { return }
+    let blank = CachedBoard { fetched_at_secs: 0, board: KanBoard { publicId: board_id.clone(), name: "", lists: [] } }
+    let _made = std.sys.Fs.make_dir_all(cache_dir()) ?? ()
+    let _w = std.sys.Fs.write_atomic(board_cache_path(board_id), std.json.encode(blank)) ?? ()
+}
+
+pub fn fetch_boards_cached(c: Config, ws_id: str, now: i64) -> Vec<BoardRef> needs { http.Client, std.sys.Env, std.sys.Fs } fails { http.ClientError, http.InvalidHeader } {
+    let hit = load_cached_boards(ws_id.clone(), now)
+    if hit is .Some(boards) { return boards }
+    let boards = fetch_boards(c, ws_id.clone())?
+    store_boards(ws_id, boards.clone(), now)
+    boards
+}
+
+pub fn fetch_board_cached(c: Config, board_id: str, now: i64) -> KanBoard needs { http.Client, std.sys.Env, std.sys.Fs } fails { http.ClientError, http.InvalidHeader } {
+    let hit = load_cached_board(board_id.clone(), now)
+    if hit is .Some(board) { return board }
+    let board = fetch_board(c, board_id.clone())?
+    store_board(board.clone(), now)
+    board
+}
+
 pub fn write_back(c: Config, card_id: str, credit_eighths: u64, comment: str) -> str needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
     let fresh = fetch_card(c, card_id.clone())?
     let new_title = app.counter.apply_credit(fresh.title.clone(), credit_eighths)

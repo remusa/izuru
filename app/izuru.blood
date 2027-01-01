@@ -52,6 +52,8 @@ pub enum Msg {
     PickEnter
     KeyEscape
     Quit
+    BoardQuery(str)
+    CardQuery(str)
 }
 
 pub struct State {
@@ -61,7 +63,10 @@ pub struct State {
     boards: Vec<app.kan.BoardRef>
     lists: Vec<app.kan.KanList>
     sel_board_name: str
+    sel_board_id: str
     sel_list_ix: u64
+    board_query: str
+    card_query: str
     sel_card_id: str
     sel_card_title: str
     session: app.timer.Session
@@ -156,7 +161,10 @@ fn initial_state() -> State needs { std.sys.Env, std.sys.Fs } {
         boards: [],
         lists: [],
         sel_board_name: "",
+        sel_board_id: "",
         sel_list_ix: 0,
+        board_query: "",
+        card_query: "", 
         sel_card_id: "",
         sel_card_title: "",
         session: sess,
@@ -193,10 +201,26 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         kind: .FloatingPanel {
             size: ui.Size { w, h }
             origin: .Some(ui.app.Point { x: 1500.0, y: 1256.0 })
-            focus: .NonActivating
+            focus: if s.screen == SCR_TIMER && !s.picking && !s.note_editing { .NonActivating } else { .Activating }
         }
     })
     sh.on_quit(.Quit)
+}
+
+pub fn matches_query(text: str, query: str) -> bool {
+    if query.is_empty() { return true }
+    std.text.ascii_lower_str(text).contains(std.text.ascii_lower_str(query))
+}
+
+pub fn filtered_card_ix(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.lists.is_empty() { return out }
+    for i in 0..s.lists[s.sel_list_ix].cards.len() {
+        if matches_query(s.lists[s.sel_list_ix].cards[i].title.clone(), s.card_query.clone()) {
+            out.push(i)
+        }
+    }
+    out
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -227,9 +251,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
             SCR_BOARDS => {
                 v.text("boards-h", "Boards:", st)
-                v.scroll("boards-scroll", ui.Box { h: .Fixed(460.0) }) { mut v =>
+                v.field("board-search", "Search boards", s.board_query.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.BoardQuery(t) })
+                v.scroll("boards-scroll", ui.Box { h: .Fixed(420.0) }) { mut v =>
                     for i in 0..s.boards.len() {
-                        v.button("board-$i", s.boards[i].name.clone(), Msg.PickBoard(i))
+                        if matches_query(s.boards[i].name.clone(), s.board_query.clone()) {
+                            v.button("board-$i", s.boards[i].name.clone(), Msg.PickBoard(i))
+                        }
                     }
                 }
                 v.button("cfg-back", "Config", Msg.Back)
@@ -245,9 +272,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
             SCR_CARDS => {
                 v.text("cards-h", "Cards in ${s.lists[s.sel_list_ix].name}:", st)
-                v.scroll("cards-scroll", ui.Box { h: .Fixed(460.0) }) { mut v =>
-                    for i in 0..s.lists[s.sel_list_ix].cards.len() {
-                        v.button("card-$i", s.lists[s.sel_list_ix].cards[i].title.clone(), Msg.PickCard(i))
+                v.field("card-search", "Search cards", s.card_query.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.CardQuery(t) })
+                v.scroll("cards-scroll", ui.Box { h: .Fixed(420.0) }) { mut v =>
+                    for ix in filtered_card_ix(s) {
+                        v.button("card-$ix", s.lists[s.sel_list_ix].cards[ix].title.clone(), Msg.PickCard(ix))
                     }
                 }
                 v.button("lists-back", "Lists", Msg.Back)
@@ -286,10 +314,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 }
                 if s.picking {
                     v.text("picker-h", "Pick a task", st)
-                    v.scroll("picker-scroll", ui.Box { h: .Fixed(150.0) }) { mut v =>
-                        for i in 0..s.lists[s.sel_list_ix].cards.len() {
-                            let marker = if i == s.pick_ix { "▶ " } else { "" }
-                            v.button("pick-$i", "$marker${s.lists[s.sel_list_ix].cards[i].title}", Msg.PickCard(i))
+                    v.field("picker-search", "Search", s.card_query.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.CardQuery(t) })
+                    v.scroll("picker-scroll", ui.Box { h: .Fixed(130.0) }) { mut v =>
+                        let filt = filtered_card_ix(s)
+                        for pos in 0..filt.len() {
+                            let ix = filt[pos]
+                            let marker = if pos == s.pick_ix { "▶ " } else { "" }
+                            v.button("pick-$ix", "$marker${s.lists[s.sel_list_ix].cards[ix].title}", Msg.PickCard(ix))
                         }
                     }
                     v.row("picker-btns", ui.Box { gap: 8.0 }) { mut v =>
@@ -455,7 +486,7 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                         s.status = "Could not load workspaces — check base URL/key (Save first)."
                     } else {
                         s.ws_id = ws.results[0].workspace.publicId.clone()
-                        let boards = try { app.kan.fetch_boards(s.cfg.clone(), s.ws_id.clone())? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => Vec<app.kan.BoardRef>.new() }
+                        let boards = try { app.kan.fetch_boards_cached(s.cfg.clone(), s.ws_id.clone(), now_secs())? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => Vec<app.kan.BoardRef>.new() }
                         if boards.len() == 0 {
                             s.status = "No boards visible to this key."
                         } else {
@@ -468,7 +499,8 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                 Msg.PickBoard(ix) => {
                     let bid = s.boards[ix].publicId.clone()
                     s.sel_board_name = s.boards[ix].name.clone()
-                    let board = try { app.kan.fetch_board(s.cfg.clone(), bid)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => app.kan.KanBoard { publicId: "", name: "", lists: [] } }
+                    s.sel_board_id = bid.clone()
+                    let board = try { app.kan.fetch_board_cached(s.cfg.clone(), bid.clone(), now_secs())? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => app.kan.KanBoard { publicId: "", name: "", lists: [] } }
                     if board.lists.len() == 0 {
                         s.status = "Board fetch failed or board has no lists."
                     } else {
@@ -509,7 +541,7 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                         let comment = "🍅 Pomodoro voided after ${mins}m — credit +${app.counter.format_amount(credit)} <!-- izuru:${s.sel_card_id}:${now} -->"
                         let written = try { app.kan.write_back(s.cfg.clone(), s.sel_card_id.clone(), credit, comment)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => "" }
                         let synced = !written.is_empty()
-                        if synced { s.sel_card_title = written }
+                        if synced { s.sel_card_title = written; app.kan.invalidate_board(s.sel_board_id.clone()) }
                         let _logged = log_pomodoro(s.sel_card_id.clone(), credit, synced)
                         s.status = if synced { "Voided; credit +${app.counter.format_amount(credit)} written to Kan." } else { "Voided; Kan write-back FAILED (logged locally unsynced)." }
                     } else {
@@ -549,7 +581,7 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                             let comment = "🍅 Pomodoro complete — ${s.cfg.work_secs / 60}m · ${stamp_text()} (work) <!-- izuru:${s.sel_card_id}:${now} -->"
                             let written = try { app.kan.write_back(s.cfg.clone(), s.sel_card_id.clone(), 8, comment)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => "" }
                             let synced = !written.is_empty()
-                            if synced { s.sel_card_title = written }
+                            if synced { s.sel_card_title = written; app.kan.invalidate_board(s.sel_board_id.clone()) }
                             let _logged = log_pomodoro(s.sel_card_id.clone(), 8, synced)
                             s.completed_run = s.completed_run + 1
                             s.mode = if s.completed_run % 4 == 0 { MODE_LONG } else { MODE_SHORT }
@@ -601,7 +633,7 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                     if s.picking && s.pick_ix > 0 { s.pick_ix = s.pick_ix - 1 }
                 }
                 Msg.PickDown => {
-                    if s.picking && s.pick_ix + 1 < s.lists[s.sel_list_ix].cards.len() { s.pick_ix = s.pick_ix + 1 }
+                    if s.picking && s.pick_ix + 1 < filtered_card_ix(s).len() { s.pick_ix = s.pick_ix + 1 }
                 }
                 Msg.PickEnter => {
                     if s.note_editing {
@@ -613,7 +645,9 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                         s.note_editing = false
                         s.note_text = ""
                     } else if s.picking {
-                        let ix = s.pick_ix
+                        let filt = filtered_card_ix(s)
+                        if filt.is_empty() { return }
+                        let ix = filt[s.pick_ix]
                         s.sel_card_id = s.lists[s.sel_list_ix].cards[ix].publicId.clone()
                         s.sel_card_title = s.lists[s.sel_list_ix].cards[ix].title.clone()
                         s.mode = MODE_WORK
@@ -624,6 +658,8 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                         s.status = "Card selected. Press Start."
                     }
                 }
+                Msg.BoardQuery(t) => { s.board_query = t }
+                Msg.CardQuery(t) => { s.card_query = t; s.pick_ix = 0 }
                 Msg.KeyEscape => {
                     if s.note_editing {
                         s.note_editing = false
@@ -659,4 +695,11 @@ test "group_credits sums per card in insertion order" {
         CreditGroup { card_id: "a".clone(), eighths: 10 },
         CreditGroup { card_id: "b".clone(), eighths: 4 },
     ]
+}
+
+test "matches_query is case-insensitive substring" {
+    assert matches_query("todoro-spike", "TODO")
+    assert matches_query("Web Development", "web")
+    assert matches_query("Anything", "")
+    assert !matches_query("Projects", "xyz")
 }
