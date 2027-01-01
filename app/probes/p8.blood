@@ -1,0 +1,95 @@
+// P8 feasibility probe (mini-mode): Blood `ui` FloatingPanel via Runner.
+// Questions: (1) borderless floating panel above other apps, every Space?
+// (2) resize by re-declaring WindowSpec size on state change?
+// (3) buttons clickable in a NonActivating panel?
+// (4) drag: host sets no movableByWindowBackground (checked shell_mac.m);
+//     manual drag would need the low-level Window loop + set_panel_origin.
+// Pass: panel opens at 380x64 borderless; Expand toggles to 380x260.
+namespace app.probes.p8
+
+@derive(Copy, Eq, Show)
+pub enum Win {
+    Bar
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    ToggleExpand
+    Tick
+    Quit
+}
+
+@derive(Copy)
+pub struct BarState {
+    expanded: bool
+    remaining_mins: u64
+}
+
+pub fn bar_size(expanded: bool) -> (f32, f32) {
+    if expanded { (380.0, 260.0) } else { (380.0, 64.0) }
+}
+
+fn shell(s: BarState, mut sh: ui.app.Shell<Win, Msg>) {
+    let (w, h) = bar_size(s.expanded)
+    sh.window_with(.Bar, "izuru", ui.app.WindowSpec {
+        kind: .FloatingPanel {
+            size: ui.Size { w, h }
+            origin: .Some(ui.app.Point { x: 1000.0, y: 300.0 })
+            focus: .NonActivating
+        }
+    })
+    sh.on_quit(.Quit)
+}
+
+fn draw(_w: Win, s: BarState, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {})
+    let badge_bg = v.style(ui.Style { bg: .Some(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }), radius: 24.0 })
+    v.col("bar", ui.Box { gap: 4.0, pad: ui.Insets { top: 8.0, bottom: 8.0, left: 12.0, right: 12.0 } }) { mut v =>
+        v.row("main", ui.Box { gap: 10.0 }) { mut v =>
+            v.text("grip", "⋮⋮", st)
+            v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("ctx", "BOARD: LIST", st)
+                v.text("title", "Testing the timer bar", st)
+            }
+            v.col("badge", ui.Box { pad: ui.Insets { top: 6.0, bottom: 6.0, left: 14.0, right: 14.0 }, style: badge_bg }) { mut v =>
+                v.text("mins", "${s.remaining_mins}", st)
+            }
+            v.button("expand", if s.expanded { "Shrink" } else { "Expand" }, Msg.ToggleExpand)
+        }
+        if s.expanded {
+            v.text("picker-h", "Pick a task", st)
+            v.button("pick1", "Testing the timer bar", Msg.ToggleExpand)
+            v.button("pick2", "Playing around with the bar", Msg.ToggleExpand)
+        }
+    }
+}
+
+fn update(mut s: BarState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        Msg.ToggleExpand => {
+            s.expanded = !s.expanded
+        }
+        Msg.Tick => {
+            if s.remaining_mins > 0 { s.remaining_mins = s.remaining_mins - 1 }
+            cmds.after(std.time.seconds(1), Msg.Tick)
+        }
+        Msg.Quit => {
+            cmds.quit()
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        let state = BarState { expanded: false, remaining_mins: 24 }
+        while r.next(mut state, shell, draw, update) {}
+        return 0
+    }
+}
+
+test "bar size toggles" {
+    assert bar_size(false) == (380.0, 64.0)
+    assert bar_size(true) == (380.0, 260.0)
+}
