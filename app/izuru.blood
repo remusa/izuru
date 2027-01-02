@@ -20,6 +20,10 @@ pub const SCR_CARDS: u64 = 3
 pub const SCR_TIMER: u64 = 4
 pub const SCR_STATS: u64 = 5
 
+pub const PANE_GENERAL: u64 = 0
+pub const PANE_APPEARANCE: u64 = 1
+pub const PANE_CONNECTION: u64 = 2
+
 pub const MODE_WORK: u64 = 0
 pub const MODE_SHORT: u64 = 1
 pub const MODE_LONG: u64 = 2
@@ -56,6 +60,10 @@ pub enum Msg {
     CardQuery(str)
     SetTheme(str)
     PollTheme
+    OpenSettings
+    NavGeneral
+    NavAppearance
+    NavConnection
 }
 
 pub struct State {
@@ -81,6 +89,7 @@ pub struct State {
     picking: bool
     pick_ix: u64
     system_dark: bool
+    pane: u64
     note_editing: bool
     note_text: str
 }
@@ -180,6 +189,7 @@ fn initial_state() -> State needs { std.sys.Env, std.sys.Fs } {
         picking: false,
         pick_ix: 0,
         system_dark: true,
+        pane: 0,
         note_editing: false,
         note_text: "",
     }
@@ -188,6 +198,7 @@ fn initial_state() -> State needs { std.sys.Env, std.sys.Fs } {
 @derive(Copy, Eq, Show)
 pub enum Win {
     Bar
+    Settings
 }
 
 pub fn panel_size(s: State) -> (f32, f32) {
@@ -225,6 +236,12 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         }
         theme: resolved_theme(s)
     })
+    if s.screen == SCR_CONFIG {
+        sh.window_with(.Settings, "izuru settings", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.Size { w: 640.0, h: 480.0 }, min: .Some(ui.Size { w: 560.0, h: 400.0 }), close: .Hide }
+            theme: resolved_theme(s)
+        })
+    }
     if s.cfg.theme_pref == "system" {
         sh.every("theme-poll", std.time.seconds(5), .PollTheme)
     }
@@ -245,6 +262,65 @@ pub fn filtered_card_ix(s: State) -> Vec<u64> {
         }
     }
     out
+}
+
+fn theme_ix(s: State) -> u64 {
+    match s.cfg.theme_pref {
+        "light" => 1
+        "dark" => 2
+        _ => 0
+    }
+}
+
+fn draw_settings(s: State, mut v: ui.View<Msg>) {
+    let th = resolved_theme(s)
+    let st = v.style(ui.Style {})
+    let nav_st = v.style(ui.Style { bg: .Some(ui.Color { r: 0.5, g: 0.5, b: 0.55, a: 0.18 }), radius: 6.0 })
+    v.row("settings", ui.Box { gap: 0.0, h: .Fill }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fixed(180.0), gap: 4.0, pad: ui.Insets { top: 16.0, bottom: 12.0, left: 12.0, right: 12.0 } }) { mut v =>
+            let items = [("General", Msg.NavGeneral), ("Appearance", Msg.NavAppearance), ("Connection", Msg.NavConnection)]
+            for i in 0..3u64 {
+                let (label, msg) = items[i]
+                let style = if s.pane == i { nav_st } else { st }
+                v.col("nav-$i", ui.Box { style, pad: ui.Insets { top: 6.0, bottom: 6.0, left: 10.0, right: 10.0 } }) { mut v =>
+                    v.text("nav-label-$i", label.clone().clone(), st)
+                    v.on_click(msg.clone())
+                }
+            }
+        }
+        v.scroll("pane-scroll", ui.Box { w: .Fixed(440.0), pad: ui.Insets { top: 20.0, bottom: 16.0, left: 20.0, right: 20.0 } }) { mut v =>
+            match s.pane {
+                PANE_APPEARANCE => {
+                    v.text("appearance-h", "Appearance", st)
+                    v.text("appearance-d", "Applies immediately and follows the system when set to System.", st)
+                    ui.kit.segments(mut v, "theme-seg", ["System", "Light", "Dark"], theme_ix(s), 240.0, th, { (ix: u64) -> Msg =>
+                        match ix {
+                            1 => Msg.SetTheme("light".clone())
+                            2 => Msg.SetTheme("dark".clone())
+                            _ => Msg.SetTheme("system".clone())
+                        }
+                    })
+                }
+                PANE_CONNECTION => {
+                    v.text("connection-h", "Connection", st)
+                    v.text("connection-d", "Kan base URL and API key. Stored in ~/.config/izuru/config.txt (mode 0600); KAN_API_TOKEN env wins when set.", st)
+                    v.field("base", "Base URL", s.base_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.BaseEdited(t) })
+                    v.text("keystate", if s.cfg.api_key.is_empty() { "API key: not set" } else { "API key: configured (hidden — type to replace, blank keeps it)" }, st)
+                    v.field("key", "API key", s.key_text.clone(), ui.FieldSpec {}, { (move t: str) -> Msg => Msg.KeyEdited(t) })
+                    v.row("cfg-btns2", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button("save2", "Save", Msg.SaveConfig)
+                        v.button("reload2", "Reload file", Msg.ReloadConfig)
+                        v.button("boards2", "Load boards", Msg.LoadBoards)
+                    }
+                }
+                _ => {
+                    v.text("general-h", "General", st)
+                    v.text("general-d", "Timer durations are edited in config.txt (work_secs, short_break_secs, long_break_secs).", st)
+                    v.text("general-ver", "izuru — Blood Pomodoro backed by Kan.", st)
+                }
+            }
+        }
+    }
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -274,11 +350,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.button("boards", "Load boards", Msg.LoadBoards)
                 }
                 v.text("theme-h", "Theme: ${s.cfg.theme_pref} (system follows macOS appearance)", st)
-                v.row("theme-btns", ui.Box { gap: 8.0 }) { mut v =>
-                    v.button("theme-system", "System", Msg.SetTheme("system".clone()))
-                    v.button("theme-light", "Light", Msg.SetTheme("light".clone()))
-                    v.button("theme-dark", "Dark", Msg.SetTheme("dark".clone()))
-                }
+                v.button("open-settings", "Open settings…", Msg.OpenSettings)
             }
             SCR_BOARDS => {
                 v.text("boards-h", "Boards:", st)
@@ -492,7 +564,7 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         let state = initial_state()
-        while r.next(mut state, shell, { (_w: Win, s: State, mut v: ui.View<Msg>) -> () => draw(s, mut v) }, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
+        while r.next(mut state, shell, { (w: Win, s: State, mut v: ui.View<Msg>) -> () => { if w == .Settings { draw_settings(s, mut v) } else { draw(s, mut v) } } }, { (mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
             match move msg {
                 Msg.BaseEdited(t) => { s.base_text = t }
                 Msg.KeyEdited(t) => { s.key_text = t }
@@ -699,6 +771,12 @@ pub fn main() -> u8 needs { std.sys.Env } fails { std.sys.IoError, sql.Error } {
                 }
                 Msg.BoardQuery(t) => { s.board_query = t }
                 Msg.CardQuery(t) => { s.card_query = t; s.pick_ix = 0 }
+                Msg.OpenSettings => {
+                    s.screen = SCR_CONFIG
+                }
+                Msg.NavGeneral => { s.pane = PANE_GENERAL }
+                Msg.NavAppearance => { s.pane = PANE_APPEARANCE }
+                Msg.NavConnection => { s.pane = PANE_CONNECTION }
                 Msg.KeyEscape => {
                     if s.note_editing {
                         s.note_editing = false
